@@ -33,6 +33,7 @@ SUPPORTED_EXPERIMENTS = ["gaussian"]
 parser = argparse.ArgumentParser(description="Run experiment with specified parameters.")
 parser.add_argument("--experiment-type", choices=["gaussian", "dualmoon", "rosenbrock"], required=True, help="Which experiment to run.")
 parser.add_argument("--n-dims", type=int, required=True, help="Number of dimensions.")
+parser.add_argument("--flow-diagnostics", action="store_true", help="Write flow_diagnostics.txt and .pdf.")
 parser.add_argument("--outdir", type=str, required=True, help="The output directory, where things will be stored")
 # everything below here are hyperparameters for the Gaussian experiment
 parser.add_argument("--nr-of-samples", type=int, default=10000, help="Number of samples to be geerated")
@@ -322,11 +323,30 @@ class SequentialMCExperimentRunner(Diagnostics):
         # Preserve the original sampler seed in both modes.
         random_state = int(self.params.get("random_state", 0))
         key = jax.random.PRNGKey(random_state)
+        observe = None
+        if self.params["flow_diagnostics"]:
+            mixture = self.likelihood.params
+            def responsibilities(x):
+                def log_component(mean, chol, constant):
+                    white = jax.scipy.linalg.solve_triangular(chol, (x-mean).T, lower=True)
+                    return constant - 0.5*jnp.sum(white**2, axis=0)
+                logits = jax.vmap(log_component)(mixture.means, mixture.chols,
+                                                  mixture.log_w + mixture.log_norms)
+                return jax.nn.softmax(logits.T, axis=-1)
+            responsibilities.component_responsibilities = True
+            observe = responsibilities
         sampler = SamplerJAX(
-            prior, loglike_single, cfg, loglike_approx_single_fn=loglike_approx_single,
+            prior, loglike_single, cfg, diagnostic_observables=observe, loglike_approx_single_fn=loglike_approx_single,
             **flow_kwargs(self.params, cfg.n_dim, key),
         )
-        out = sampler.run(key, n_total)   
+        from jaxpsmc.normalizing_flow.diagnostics import FlowFitError
+        try:
+            out = sampler.run(key, n_total)
+        except FlowFitError as failure:
+            if failure.trace is not None:
+                from jaxpsmc.normalizing_flow.diagnostics_report import write_failed_fit
+                write_failed_fit(self.params["outdir"], failure.trace, self.params["flow"], random_state)
+            raise   
 
         # draw posterior samplers for diagnostics
         key_post = jax.random.fold_in(key, 1)
@@ -350,6 +370,14 @@ class SequentialMCExperimentRunner(Diagnostics):
         logp    = np.asarray(post.logp_resampled[:n_keep])
         logZ    = float(np.asarray(out.logz))
         logZerr = float(np.asarray(out.logz_err))
+
+        if observe is not None:
+            from jaxpsmc.normalizing_flow.diagnostics_report import write_flow_diagnostics
+            write_flow_diagnostics(self.params["outdir"], out.flow_diagnostics, out.state, post,
+                samples, observe, tuple(f"component {i}" for i in range(len(mixture.log_w))),
+                flow=self.params["flow"], kernel=cfg.kernel, seed=random_state,
+                mode=cfg.sampling_mode, delayed_acceptance=cfg.delayed_acceptance,
+                reference=np.asarray(observe(jnp.asarray(self.true_samples)).mean(axis=0)))
 
         # save results
         self.samples = samples
@@ -378,7 +406,7 @@ EXAMPLE_ARGS = [
     # where to save
 
     "--experiment-type", "gaussian",
-    "--outdir", "/home/obevza/jaxpsmc/numerical_experiments/gaussian_10",
+    "--outdir", "C:/Users/oleks/jaxpsmc-sampling-examples/numerical_experiments/gaussian_10",
 
     # parameters of the experiments
     "--n-dims", "5",
@@ -393,15 +421,15 @@ EXAMPLE_ARGS = [
     "--prior-high", "30.0",
 
     # define number of particles
-    "--n-effective", "2000",
-    "--n-active", "1000",
-    "--n-prior", "20000",
+    "--n-effective", "500",
+    "--n-active", "250",
+    "--n-prior", "5000",
 
     # define steps
-    "--n-total", "10000",
-    "--pc-n-steps", "200",
-    "--pc-n-max-steps", "800",
-    "--keep-max", "20000",
+    "--n-total", "5000",
+    "--pc-n-steps", "20",
+    "--pc-n-max-steps", "100",
+    "--keep-max", "15000",
     "--sampling-mode", "truncated_persistent",  #  "truncated_persistent",
     "--random-state", "0",
 
@@ -409,7 +437,13 @@ EXAMPLE_ARGS = [
     "--metric", "ess",
     "--resample", "mult",
     "--transform", "probit",
-    "--flow", "off",  # off, on (NFM), or cdflow
+    #"--flow", "cdflow",  # off, on (NFM), or cdflow
+    "--flow-diagnostics", 
+
+    "--flow", "on",
+    "--nfm-channels", "64",
+    "--nfm-blocks", "2",
+    "--nfm-layers", "2",
 
     # proposal params (add these)
     "--proposal-scale", "0.0",

@@ -3,6 +3,7 @@ import sys
 
 ### the argparse is used to store and process any user input we want to pass on
 parser = argparse.ArgumentParser(description="Run experiment with specified parameters.")
+parser.add_argument("--flow-diagnostics", action="store_true", help="Write flow_diagnostics.txt and .pdf.")
 parser.add_argument("--outdir", type=str, required=True, help="The output directory")
 parser.add_argument("--nr-of-samples", type=int, default=10000, help="Number of samples to generate")
 # everything below here are hyperparameters for sampler
@@ -631,15 +632,31 @@ def run_event_and_save_posteriors(
 
     # run sampler
     key = jax.random.PRNGKey(seed)
+    observe = None
+    if args.flow_diagnostics:
+        diagnostic_names = ("M_c", "q", "d_L")
+        columns = jnp.array([prior.parameter_names.index(name) for name in diagnostic_names])
+        def physical_observables(x):
+            return unconstrained_to_physical(x)[:, columns]
+        observe = physical_observables
     sampler = SamplerJAX(
         prior_u,
         loglike_x,
         cfg,
         **flow_kwargs(vars(args), D, key),
+        diagnostic_observables=observe,
         loglike_approx_single_fn=loglike_approx_x,
     )
       
-    out = sampler.run(key)
+    from jaxpsmc.normalizing_flow.diagnostics import FlowFitError
+    try:
+        out = sampler.run(key)
+    except FlowFitError as failure:
+        if failure.trace is not None:
+            from jaxpsmc.normalizing_flow.diagnostics_report import write_failed_fit
+            failed_dir = GW_diagnostics(prior=prior).next_run_dir(os.path.join(out_root, event_name))
+            write_failed_fit(failed_dir, failure.trace, args.flow, seed)
+        raise
     out = _block_tree(out)
     print(f"[{event_name}] sampler.run: {(time.time()-t0)/60:.2f} min")
 
@@ -727,6 +744,11 @@ def run_event_and_save_posteriors(
         n_dims=D,
         meta=meta,
     )
+    if observe is not None:
+        from jaxpsmc.normalizing_flow.diagnostics_report import write_flow_diagnostics
+        write_flow_diagnostics(outdir, out.flow_diagnostics, out.state, post, theta_transformed,
+            observe, diagnostic_names, flow=args.flow, kernel=cfg.kernel, seed=seed,
+            mode=cfg.sampling_mode, delayed_acceptance=cfg.delayed_acceptance)
     return outdir, theta_physical
 
 
