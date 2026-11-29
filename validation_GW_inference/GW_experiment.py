@@ -23,10 +23,12 @@ parser.add_argument("--dynamic", action="store_true", default=True)
 parser.add_argument("--no-dynamic", action="store_false", dest="dynamic")
 parser.add_argument("--metric", type=str, default="ess", choices=["ess", "uss"])
 parser.add_argument("--resample", type=str, default="mult", choices=["mult", "syst"])
+parser.add_argument("--stratification", choices=("off", "on"), default="off",
+                    help="Use likelihood-ordered stratified resampling for SMC ancestors.")
 parser.add_argument("--transform", type=str, default="probit", choices=["probit", "logit"])
 flow_choice = parser.add_mutually_exclusive_group()
-flow_choice.add_argument("--flow", choices=("on", "off", "cdflow"), default="off",
-                         help="Select off (identity), on (NFM), or cdflow (CDFlow).")
+flow_choice.add_argument("--flow", choices=("nfm", "off", "cdflow"), default="off",
+                         help="Select off (identity), nfm (NFM), or cdflow (CDFlow).")
 parser.add_argument("--nfm-channels", type=int)
 parser.add_argument("--nfm-blocks", type=int)
 parser.add_argument("--nfm-layers", type=int)
@@ -91,7 +93,7 @@ EXAMPLE_ARGS = [
     "--metric", "ess",
     "--resample", "mult",
     "--transform", "probit",
-    "--flow", "off",  # off, on (NFM), or cdflow
+    "--flow", "off",  # off, nfm (NFM), or cdflow
 
     "--proposal-scale", "0.0",
     "--trim-ess", "0.99",
@@ -132,14 +134,14 @@ def flow_kwargs(params, dimension, sampler_key):
 def parse_run_args(argv):
     args = parser.parse_args(argv)
     nfm = {k: v for k, v in vars(args).items() if k.startswith("nfm_")}
-    if args.flow != "on" and any(v is not None for v in nfm.values()):
-        parser.error("NFM arguments require --flow on")
+    if args.flow != "nfm" and any(v is not None for v in nfm.values()):
+        parser.error("NFM arguments require --flow nfm")
     if args.flow != "off" and not args.precondition:
         parser.error(f"--flow {args.flow} requires preconditioned mutation")
-    if args.flow == "on":
+    if args.flow == "nfm":
         missing = [k for k, v in nfm.items() if v is None]
         if missing:
-            parser.error("--flow on requires " + ", ".join("--" + k.replace("_", "-") for k in missing))
+            parser.error("--flow nfm requires " + ", ".join("--" + k.replace("_", "-") for k in missing))
     return args
 
 
@@ -424,7 +426,7 @@ def logpdf_transformed(x):
 
 
 # likelihood for unconstrained samples
-def gw_loglike_unconstrained(x):
+def gw_loglike_unconstrained(x, model=likelihood):
     """
     x : array (D_transformed,) or (n, D_transformed)
     returns log likelihood
@@ -437,7 +439,7 @@ def gw_loglike_unconstrained(x):
         # apply likelihood transforms (original list, already instances)
         for t in likelihood_transforms:
             d = t.forward(d)
-        return likelihood.evaluate(d, {})
+        return model.evaluate(d, {})
 
     if x.ndim == 1:
         return _like_one(x)
@@ -545,8 +547,8 @@ def run_event_and_save_posteriors(
     delayed_acceptance = bool(args.delayed_acceptance)
     da_c_const = float(args.da_c_const)
     da_d_const = float(args.da_d_const)
-    if loglike_approx_x is None:
-        loglike_approx_x = loglike_x
+    if delayed_acceptance and loglike_approx_x is None:
+        raise ValueError("Delayed acceptance requires a surrogate log likelihood.")
 
     kernel = str(args.kernel)
     li_rank = int(args.li_rank)
@@ -617,6 +619,7 @@ def run_event_and_save_posteriors(
         dynamic=dynamic,
         metric=metric,
         resample=resample,
+        stratification=args.stratification,
         transform=transform,
         periodic=periodic_idx,
         reflective=None,
@@ -709,6 +712,7 @@ def run_event_and_save_posteriors(
     meta = {
         "event": event_name,
         "flow": args.flow,
+        "stratification": cfg.stratification,
         **{k: v for k, v in vars(args).items() if k.startswith("nfm_") and v is not None},
         "parameter_names": list(prior.parameter_names),   # physical names
         "n_samples": int(theta_physical.shape[0]),
@@ -773,11 +777,21 @@ prior_smc = TransformedPrior(
 def main(argv=None):
     args = argv if isinstance(argv, argparse.Namespace) else parse_run_args(argv)
 
+    surrogate = None
+    if args.delayed_acceptance:
+        from copy import deepcopy
+        from functools import partial
+
+        low_band = BaseTransientLikelihoodFD(
+            deepcopy(ifos), waveform=waveform, trigger_time=gps, f_min=fmin, f_max=256.0
+        )
+        surrogate = partial(gw_loglike_unconstrained, model=low_band)
+
     outdir, theta = run_event_and_save_posteriors(
         event_name="GW150914",
         prior_u=prior_smc,
         loglike_x=gw_loglike_unconstrained,
-        loglike_approx_x=gw_loglike_unconstrained,  # first correctness test
+        loglike_approx_x=surrogate,
         D=D_transformed,
         names=final_names,
         ranges=None,

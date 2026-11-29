@@ -61,10 +61,12 @@ parser.add_argument("--dynamic", action="store_true", default=True)
 parser.add_argument("--no-dynamic", action="store_false", dest="dynamic")
 parser.add_argument("--metric", type=str, default="ess", choices=["ess", "uss"])
 parser.add_argument("--resample", type=str, default="mult", choices=["mult", "syst"])
+parser.add_argument("--stratification", choices=("off", "on"), default="off",
+                    help="Use likelihood-ordered stratified resampling for SMC ancestors.")
 parser.add_argument("--transform", type=str, default="probit", choices=["probit", "logit"])
 flow_choice = parser.add_mutually_exclusive_group()
-flow_choice.add_argument("--flow", choices=("on", "off", "cdflow"), default="off",
-                         help="Select off (identity), on (NFM), or cdflow (CDFlow).")
+flow_choice.add_argument("--flow", choices=("nfm", "off", "cdflow"), default="off",
+                         help="Select off (identity), nfm (NFM), or cdflow (CDFlow).")
 flow_choice.add_argument("--use-identity-flow", dest="flow", action="store_const", const="off",
                          help=argparse.SUPPRESS)
 parser.add_argument("--nfm-channels", type=int)
@@ -248,11 +250,7 @@ class SequentialMCExperimentRunner(Diagnostics):
         prior  = Prior.create(kinds, params)
         self.prior = prior
 
-        if hasattr(self, "likelihood") and self.likelihood is not None:
-            loglike_single = self.likelihood.loglike_single  # use likelihood
-
-            # first DA correctness test: surrogate = full likelihood
-            loglike_approx_single = self.likelihood.loglike_single
+        loglike_single = self.likelihood.loglike_single
 
         # Read sampler params
         n_effective  = int(self.params.get("n_effective", 512))
@@ -270,6 +268,18 @@ class SequentialMCExperimentRunner(Diagnostics):
         resample     = str(self.params.get("resample", "mult"))
         transform    = str(self.params.get("transform", "probit"))
         delayed_acceptance = bool(self.params.get("delayed_acceptance", False))
+        loglike_approx_single = None
+        if delayed_acceptance:
+            variance = jnp.diagonal(self.mcmc_covs, axis1=-2, axis2=-1)
+            precision = 1 / variance
+            log_scale = self.likelihood.params.log_w - 0.5 * jnp.sum(
+                jnp.log(2 * jnp.pi * variance), axis=-1
+            )
+
+            def loglike_approx_single(x):
+                quad = jnp.sum(jnp.square(x - self.mcmc_means) * precision, axis=-1)
+                return jax.scipy.special.logsumexp(log_scale - 0.5 * quad)
+
         da_c_const = float(self.params.get("da_c_const", 0.01))
         da_d_const = float(self.params.get("da_d_const", 2.0))
 
@@ -311,6 +321,7 @@ class SequentialMCExperimentRunner(Diagnostics):
             dynamic=dynamic,
             metric=metric,
             resample=resample,
+            stratification=self.params.get("stratification", "off"),
             transform=transform,
             enable_flow_evidence=False,
     
@@ -437,13 +448,14 @@ EXAMPLE_ARGS = [
     "--metric", "ess",
     "--resample", "mult",
     "--transform", "probit",
-    #"--flow", "cdflow",  # off, on (NFM), or cdflow
+    "--stratification", "off",
+    #"--flow", "cdflow",  # off, nfm (NFM), or cdflow
     "--flow-diagnostics", 
 
-    "--flow", "on",
-    "--nfm-channels", "64",
-    "--nfm-blocks", "2",
-    "--nfm-layers", "2",
+    "--flow", "off",
+    #"--nfm-channels", "64",
+    #"--nfm-blocks", "2",
+    #"--nfm-layers", "2",
 
     # proposal params (add these)
     "--proposal-scale", "0.0",
@@ -453,8 +465,8 @@ EXAMPLE_ARGS = [
 
     # delayed acceptance
     "--delayed-acceptance",
-    #"--da-c-const", "0.01",
-    #"--da-d-const", "2.0",
+    "--da-c-const", "0.01",
+    "--da-d-const", "2.0",
 
     # kernel - test li_pcn or dili_pcn
     "--kernel", "pcn",   # "pcn" "li_pcn"
@@ -487,14 +499,14 @@ def flow_kwargs(params, dimension, sampler_key):
 def parse_run_args(argv):
     args = parser.parse_args(argv)
     nfm = {k: v for k, v in vars(args).items() if k.startswith("nfm_")}
-    if args.flow != "on" and any(v is not None for v in nfm.values()):
-        parser.error("NFM arguments require --flow on")
+    if args.flow != "nfm" and any(v is not None for v in nfm.values()):
+        parser.error("NFM arguments require --flow nfm")
     if args.flow != "off" and not args.precondition:
         parser.error(f"--flow {args.flow} requires preconditioned mutation")
-    if args.flow == "on":
+    if args.flow == "nfm":
         missing = [k for k, v in nfm.items() if v is None]
         if missing:
-            parser.error("--flow on requires " + ", ".join("--" + k.replace("_", "-") for k in missing))
+            parser.error("--flow nfm requires " + ", ".join("--" + k.replace("_", "-") for k in missing))
     return args
 
 
