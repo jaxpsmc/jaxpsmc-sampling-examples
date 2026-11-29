@@ -63,8 +63,8 @@ parser.add_argument("--metric", type=str, default="ess", choices=["ess", "uss"])
 parser.add_argument("--resample", type=str, default="mult", choices=["mult", "syst"])
 parser.add_argument("--transform", type=str, default="probit", choices=["probit", "logit"])
 flow_choice = parser.add_mutually_exclusive_group()
-flow_choice.add_argument("--flow", choices=("on", "off", "cdflow"), default="off",
-                         help="Select off (identity), on (NFM), or cdflow (CDFlow).")
+flow_choice.add_argument("--flow", choices=("nfm", "off", "cdflow"), default="off",
+                         help="Select off (identity), nfm (NFM), or cdflow (CDFlow).")
 flow_choice.add_argument("--use-identity-flow", dest="flow", action="store_const", const="off",
                          help=argparse.SUPPRESS)
 parser.add_argument("--nfm-channels", type=int)
@@ -437,10 +437,10 @@ EXAMPLE_ARGS = [
     "--metric", "ess",
     "--resample", "mult",
     "--transform", "probit",
-    #"--flow", "cdflow",  # off, on (NFM), or cdflow
+    #"--flow", "cdflow",  # off, nfm (NFM), or cdflow
     "--flow-diagnostics", 
 
-    "--flow", "on",
+    "--flow", "nfm",
     "--nfm-channels", "64",
     "--nfm-blocks", "2",
     "--nfm-layers", "2",
@@ -487,14 +487,14 @@ def flow_kwargs(params, dimension, sampler_key):
 def parse_run_args(argv):
     args = parser.parse_args(argv)
     nfm = {k: v for k, v in vars(args).items() if k.startswith("nfm_")}
-    if args.flow != "on" and any(v is not None for v in nfm.values()):
-        parser.error("NFM arguments require --flow on")
+    if args.flow != "nfm" and any(v is not None for v in nfm.values()):
+        parser.error("NFM arguments require --flow nfm")
     if args.flow != "off" and not args.precondition:
         parser.error(f"--flow {args.flow} requires preconditioned mutation")
-    if args.flow == "on":
+    if args.flow == "nfm":
         missing = [k for k, v in nfm.items() if v is None]
         if missing:
-            parser.error("--flow on requires " + ", ".join("--" + k.replace("_", "-") for k in missing))
+            parser.error("--flow nfm requires " + ", ".join("--" + k.replace("_", "-") for k in missing))
     return args
 
 
