@@ -426,7 +426,7 @@ def logpdf_transformed(x):
 
 
 # likelihood for unconstrained samples
-def gw_loglike_unconstrained(x):
+def gw_loglike_unconstrained(x, model=likelihood):
     """
     x : array (D_transformed,) or (n, D_transformed)
     returns log likelihood
@@ -439,7 +439,7 @@ def gw_loglike_unconstrained(x):
         # apply likelihood transforms (original list, already instances)
         for t in likelihood_transforms:
             d = t.forward(d)
-        return likelihood.evaluate(d, {})
+        return model.evaluate(d, {})
 
     if x.ndim == 1:
         return _like_one(x)
@@ -547,8 +547,8 @@ def run_event_and_save_posteriors(
     delayed_acceptance = bool(args.delayed_acceptance)
     da_c_const = float(args.da_c_const)
     da_d_const = float(args.da_d_const)
-    if loglike_approx_x is None:
-        loglike_approx_x = loglike_x
+    if delayed_acceptance and loglike_approx_x is None:
+        raise ValueError("Delayed acceptance requires a surrogate log likelihood.")
 
     kernel = str(args.kernel)
     li_rank = int(args.li_rank)
@@ -777,11 +777,21 @@ prior_smc = TransformedPrior(
 def main(argv=None):
     args = argv if isinstance(argv, argparse.Namespace) else parse_run_args(argv)
 
+    surrogate = None
+    if args.delayed_acceptance:
+        from copy import deepcopy
+        from functools import partial
+
+        low_band = BaseTransientLikelihoodFD(
+            deepcopy(ifos), waveform=waveform, trigger_time=gps, f_min=fmin, f_max=256.0
+        )
+        surrogate = partial(gw_loglike_unconstrained, model=low_band)
+
     outdir, theta = run_event_and_save_posteriors(
         event_name="GW150914",
         prior_u=prior_smc,
         loglike_x=gw_loglike_unconstrained,
-        loglike_approx_x=gw_loglike_unconstrained,  # first correctness test
+        loglike_approx_x=surrogate,
         D=D_transformed,
         names=final_names,
         ranges=None,

@@ -250,11 +250,7 @@ class SequentialMCExperimentRunner(Diagnostics):
         prior  = Prior.create(kinds, params)
         self.prior = prior
 
-        if hasattr(self, "likelihood") and self.likelihood is not None:
-            loglike_single = self.likelihood.loglike_single  # use likelihood
-
-            # first DA correctness test: surrogate = full likelihood
-            loglike_approx_single = self.likelihood.loglike_single
+        loglike_single = self.likelihood.loglike_single
 
         # Read sampler params
         n_effective  = int(self.params.get("n_effective", 512))
@@ -272,6 +268,18 @@ class SequentialMCExperimentRunner(Diagnostics):
         resample     = str(self.params.get("resample", "mult"))
         transform    = str(self.params.get("transform", "probit"))
         delayed_acceptance = bool(self.params.get("delayed_acceptance", False))
+        loglike_approx_single = None
+        if delayed_acceptance:
+            variance = jnp.diagonal(self.mcmc_covs, axis1=-2, axis2=-1)
+            precision = 1 / variance
+            log_scale = self.likelihood.params.log_w - 0.5 * jnp.sum(
+                jnp.log(2 * jnp.pi * variance), axis=-1
+            )
+
+            def loglike_approx_single(x):
+                quad = jnp.sum(jnp.square(x - self.mcmc_means) * precision, axis=-1)
+                return jax.scipy.special.logsumexp(log_scale - 0.5 * quad)
+
         da_c_const = float(self.params.get("da_c_const", 0.01))
         da_d_const = float(self.params.get("da_d_const", 2.0))
 
@@ -440,13 +448,14 @@ EXAMPLE_ARGS = [
     "--metric", "ess",
     "--resample", "mult",
     "--transform", "probit",
+    "--stratification", "off",
     #"--flow", "cdflow",  # off, nfm (NFM), or cdflow
     "--flow-diagnostics", 
 
-    "--flow", "nfm",
-    "--nfm-channels", "64",
-    "--nfm-blocks", "2",
-    "--nfm-layers", "2",
+    "--flow", "off",
+    #"--nfm-channels", "64",
+    #"--nfm-blocks", "2",
+    #"--nfm-layers", "2",
 
     # proposal params (add these)
     "--proposal-scale", "0.0",
@@ -456,8 +465,8 @@ EXAMPLE_ARGS = [
 
     # delayed acceptance
     "--delayed-acceptance",
-    #"--da-c-const", "0.01",
-    #"--da-d-const", "2.0",
+    "--da-c-const", "0.01",
+    "--da-d-const", "2.0",
 
     # kernel - test li_pcn or dili_pcn
     "--kernel", "pcn",   # "pcn" "li_pcn"
