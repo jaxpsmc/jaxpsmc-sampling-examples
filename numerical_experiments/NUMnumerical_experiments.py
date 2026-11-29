@@ -20,7 +20,6 @@ from jaxpsmc import (
     UNIFORM,
     SamplerConfigJAX,
     SamplerJAX,
-    IdentityFlowJAX,
     posterior_jax,
 )
 
@@ -34,6 +33,7 @@ SUPPORTED_EXPERIMENTS = ["gaussian"]
 parser = argparse.ArgumentParser(description="Run experiment with specified parameters.")
 parser.add_argument("--experiment-type", choices=["gaussian", "dualmoon", "rosenbrock"], required=True, help="Which experiment to run.")
 parser.add_argument("--n-dims", type=int, required=True, help="Number of dimensions.")
+parser.add_argument("--flow-diagnostics", action="store_true", help="Write flow_diagnostics.txt and .pdf.")
 parser.add_argument("--outdir", type=str, required=True, help="The output directory, where things will be stored")
 # everything below here are hyperparameters for the Gaussian experiment
 parser.add_argument("--nr-of-samples", type=int, default=10000, help="Number of samples to be geerated")
@@ -48,8 +48,10 @@ parser.add_argument("--n-effective", type=int, required=True)
 parser.add_argument("--n-active", type=int, required=True)
 parser.add_argument("--n-prior", type=int, required=True)
 parser.add_argument("--n-total", type=int, default=4096)
-parser.add_argument("--pc-n-steps", type=int, default=8)
-parser.add_argument("--pc-n-max-steps", type=int, default=80)
+parser.add_argument("--pc-n-steps", type=int, default=8,
+                    help="Flow-off mutation stopping parameter. Adaptive flows derive it from dimension.")
+parser.add_argument("--pc-n-max-steps", type=int, default=80,
+                    help="Outer SMC stage limit; also the mutation cap when flow is off.")
 parser.add_argument("--keep-max", type=int, default=4096)
 parser.add_argument("--sampling-mode", type=str, default="truncated_persistent", choices=["persistent", "truncated_persistent"],)
 parser.add_argument("--random-state", type=int, default=0)
@@ -60,7 +62,15 @@ parser.add_argument("--no-dynamic", action="store_false", dest="dynamic")
 parser.add_argument("--metric", type=str, default="ess", choices=["ess", "uss"])
 parser.add_argument("--resample", type=str, default="mult", choices=["mult", "syst"])
 parser.add_argument("--transform", type=str, default="probit", choices=["probit", "logit"])
-parser.add_argument("--use-identity-flow", action="store_true", default=True)
+flow_choice = parser.add_mutually_exclusive_group()
+flow_choice.add_argument("--flow", choices=("on", "off", "cdflow"), default="off",
+                         help="Select off (identity), on (NFM), or cdflow (CDFlow).")
+flow_choice.add_argument("--use-identity-flow", dest="flow", action="store_const", const="off",
+                         help=argparse.SUPPRESS)
+parser.add_argument("--nfm-channels", type=int)
+parser.add_argument("--nfm-blocks", type=int)
+parser.add_argument("--nfm-layers", type=int)
+
 # delayed acceptance arguments
 parser.add_argument("--delayed-acceptance", action="store_true", default=False,)
 parser.add_argument("--da-c-const", type=float, default=0.01,)
@@ -310,14 +320,33 @@ class SequentialMCExperimentRunner(Diagnostics):
             da_d_const=da_d_const,
         )       
 
-        # use dummy flow
-        flow_obj = IdentityFlowJAX(cfg.n_dim) if bool(self.params.get("use_identity_flow", True)) else self.flow
-        sampler = SamplerJAX(prior, loglike_single, cfg, flow=flow_obj, loglike_approx_single_fn=loglike_approx_single,)
-
-        # run sampler
+        # Preserve the original sampler seed in both modes.
         random_state = int(self.params.get("random_state", 0))
         key = jax.random.PRNGKey(random_state)
-        out = sampler.run(key, n_total)   
+        observe = None
+        if self.params["flow_diagnostics"]:
+            mixture = self.likelihood.params
+            def responsibilities(x):
+                def log_component(mean, chol, constant):
+                    white = jax.scipy.linalg.solve_triangular(chol, (x-mean).T, lower=True)
+                    return constant - 0.5*jnp.sum(white**2, axis=0)
+                logits = jax.vmap(log_component)(mixture.means, mixture.chols,
+                                                  mixture.log_w + mixture.log_norms)
+                return jax.nn.softmax(logits.T, axis=-1)
+            responsibilities.component_responsibilities = True
+            observe = responsibilities
+        sampler = SamplerJAX(
+            prior, loglike_single, cfg, diagnostic_observables=observe, loglike_approx_single_fn=loglike_approx_single,
+            **flow_kwargs(self.params, cfg.n_dim, key),
+        )
+        from jaxpsmc.normalizing_flow.diagnostics import FlowFitError
+        try:
+            out = sampler.run(key, n_total)
+        except FlowFitError as failure:
+            if failure.trace is not None:
+                from jaxpsmc.normalizing_flow.diagnostics_report import write_failed_fit
+                write_failed_fit(self.params["outdir"], failure.trace, self.params["flow"], random_state)
+            raise   
 
         # draw posterior samplers for diagnostics
         key_post = jax.random.fold_in(key, 1)
@@ -340,7 +369,15 @@ class SequentialMCExperimentRunner(Diagnostics):
         logl    = np.asarray(post.logl_resampled[:n_keep])
         logp    = np.asarray(post.logp_resampled[:n_keep])
         logZ    = float(np.asarray(out.logz))
-        logZerr = float(np.asarray(out.logz_err))  # will be nan cause real flow is not trained
+        logZerr = float(np.asarray(out.logz_err))
+
+        if observe is not None:
+            from jaxpsmc.normalizing_flow.diagnostics_report import write_flow_diagnostics
+            write_flow_diagnostics(self.params["outdir"], out.flow_diagnostics, out.state, post,
+                samples, observe, tuple(f"component {i}" for i in range(len(mixture.log_w))),
+                flow=self.params["flow"], kernel=cfg.kernel, seed=random_state,
+                mode=cfg.sampling_mode, delayed_acceptance=cfg.delayed_acceptance,
+                reference=np.asarray(observe(jnp.asarray(self.true_samples)).mean(axis=0)))
 
         # save results
         self.samples = samples
@@ -364,28 +401,12 @@ class SequentialMCExperimentRunner(Diagnostics):
  
 
 
-#def main():
-#    args = parser.parse_args()
-#    runner = SequentialMCExperimentRunner(args)
-#    runner.run_experiment()
-#    runner.plot_true_vs_mcmc_corner()
-#    runner.save_samples_json()
-#    runner.compute_and_save_sample_statistics()
-#    runner.kl_metrics()
-#    runner.plot_top6_diagnostics_a4_2pages()
-
-
-#if __name__ == "__main__":
-#    main()
-
-
-
-sys.argv = [
+EXAMPLE_ARGS = [
 
     # where to save
-    "notebook",
+
     "--experiment-type", "gaussian",
-    "--outdir", "/home/obevza/jaxpsmc/numerical_experiments/gaussian_10",
+    "--outdir", "C:/Users/oleks/jaxpsmc-sampling-examples/numerical_experiments/gaussian_10",
 
     # parameters of the experiments
     "--n-dims", "5",
@@ -400,15 +421,15 @@ sys.argv = [
     "--prior-high", "30.0",
 
     # define number of particles
-    "--n-effective", "2000",
-    "--n-active", "1000",
-    "--n-prior", "20000",
+    "--n-effective", "500",
+    "--n-active", "250",
+    "--n-prior", "5000",
 
     # define steps
-    "--n-total", "10000",
-    "--pc-n-steps", "200",
-    "--pc-n-max-steps", "800",
-    "--keep-max", "20000",
+    "--n-total", "5000",
+    "--pc-n-steps", "20",
+    "--pc-n-max-steps", "100",
+    "--keep-max", "15000",
     "--sampling-mode", "truncated_persistent",  #  "truncated_persistent",
     "--random-state", "0",
 
@@ -416,7 +437,13 @@ sys.argv = [
     "--metric", "ess",
     "--resample", "mult",
     "--transform", "probit",
-    "--use-identity-flow",
+    #"--flow", "cdflow",  # off, on (NFM), or cdflow
+    "--flow-diagnostics", 
+
+    "--flow", "on",
+    "--nfm-channels", "64",
+    "--nfm-blocks", "2",
+    "--nfm-layers", "2",
 
     # proposal params (add these)
     "--proposal-scale", "0.0",
@@ -434,8 +461,45 @@ sys.argv = [
     "--dili-autodiff-gnh",  # for DILI
 ]
 
-def main():
-    args = parser.parse_args()
+
+def flow_kwargs(params, dimension, sampler_key):
+    """Build the selected flow once, before the sampler's compiled run."""
+    if params.get("flow", "off") == "off":
+        return {}
+    # Both learned maps use the reserved initialization stream.
+    flow_key = jax.random.fold_in(sampler_key, 2)
+    if params["flow"] == "cdflow":
+        from jaxpsmc.normalizing_flow.cdf import CDFlow, CDFlowConfig
+
+        flow = CDFlow.initialize(CDFlowConfig(n_dim=dimension), flow_key)
+        return {"flow": flow, "adaptive_flow": True}
+
+    from jaxpsmc.normalizing_flow.nfm import NFMConfig, NFMFlow
+
+    config = NFMConfig(
+        n_dim=dimension, channels=params["nfm_channels"], n_blocks=params["nfm_blocks"],
+        n_layers=params["nfm_layers"],
+    )
+    flow = NFMFlow.initialize(config, flow_key)
+    return {"flow": flow, "adaptive_nfm": True}
+
+
+def parse_run_args(argv):
+    args = parser.parse_args(argv)
+    nfm = {k: v for k, v in vars(args).items() if k.startswith("nfm_")}
+    if args.flow != "on" and any(v is not None for v in nfm.values()):
+        parser.error("NFM arguments require --flow on")
+    if args.flow != "off" and not args.precondition:
+        parser.error(f"--flow {args.flow} requires preconditioned mutation")
+    if args.flow == "on":
+        missing = [k for k, v in nfm.items() if v is None]
+        if missing:
+            parser.error("--flow on requires " + ", ".join("--" + k.replace("_", "-") for k in missing))
+    return args
+
+
+def main(argv=None):
+    args = parse_run_args(argv)
     runner = SequentialMCExperimentRunner(args)
     runner.run_experiment()
     runner.plot_corner()
@@ -444,4 +508,5 @@ def main():
     runner.metrics()
     runner.plot_diagnostics()
 
-main()
+if __name__ == "__main__":
+    main(sys.argv[1:] or EXAMPLE_ARGS)
