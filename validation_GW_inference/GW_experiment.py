@@ -23,6 +23,8 @@ parser.add_argument("--dynamic", action="store_true", default=True)
 parser.add_argument("--no-dynamic", action="store_false", dest="dynamic")
 parser.add_argument("--metric", type=str, default="ess", choices=["ess", "uss"])
 parser.add_argument("--resample", type=str, default="mult", choices=["mult", "syst"])
+parser.add_argument("--stratification", choices=("off", "on"), default="off",
+                    help="Use likelihood-ordered stratified resampling for SMC ancestors.")
 parser.add_argument("--transform", type=str, default="probit", choices=["probit", "logit"])
 flow_choice = parser.add_mutually_exclusive_group()
 flow_choice.add_argument("--flow", choices=("nfm", "off", "cdflow"), default="off",
@@ -617,6 +619,7 @@ def run_event_and_save_posteriors(
         dynamic=dynamic,
         metric=metric,
         resample=resample,
+        stratification=args.stratification,
         transform=transform,
         periodic=periodic_idx,
         reflective=None,
@@ -709,6 +712,7 @@ def run_event_and_save_posteriors(
     meta = {
         "event": event_name,
         "flow": args.flow,
+        "stratification": cfg.stratification,
         **{k: v for k, v in vars(args).items() if k.startswith("nfm_") and v is not None},
         "parameter_names": list(prior.parameter_names),   # physical names
         "n_samples": int(theta_physical.shape[0]),

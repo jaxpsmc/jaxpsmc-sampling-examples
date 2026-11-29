@@ -61,6 +61,8 @@ parser.add_argument("--dynamic", action="store_true", default=True)
 parser.add_argument("--no-dynamic", action="store_false", dest="dynamic")
 parser.add_argument("--metric", type=str, default="ess", choices=["ess", "uss"])
 parser.add_argument("--resample", type=str, default="mult", choices=["mult", "syst"])
+parser.add_argument("--stratification", choices=("off", "on"), default="off",
+                    help="Use likelihood-ordered stratified resampling for SMC ancestors.")
 parser.add_argument("--transform", type=str, default="probit", choices=["probit", "logit"])
 flow_choice = parser.add_mutually_exclusive_group()
 flow_choice.add_argument("--flow", choices=("nfm", "off", "cdflow"), default="off",
@@ -311,6 +313,7 @@ class SequentialMCExperimentRunner(Diagnostics):
             dynamic=dynamic,
             metric=metric,
             resample=resample,
+            stratification=self.params.get("stratification", "off"),
             transform=transform,
             enable_flow_evidence=False,
     
