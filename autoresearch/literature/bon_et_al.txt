@@ -1,0 +1,3101 @@
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE
+
+arXiv:2009.03699v2 [stat.CO] 20 Jul 2021
+
+LIKELIHOODS
+
+Joshua J. Bon
+School of Mathematical Sciences
+Queensland University of Technology
+joshuajbon@gmail.com
+
+Anthony Lee
+School of Mathematics
+University of Bristol
+anthony.lee@bristol.ac.uk
+
+Christopher Drovandi
+School of Mathematical Sciences
+Queensland University of Technology
+c.drovandi@qut.edu.au
+
+July 22, 2021
+
+A BSTRACT
+Delayed-acceptance is a technique for reducing computational effort for Bayesian models with
+expensive likelihoods. Using a delayed-acceptance kernel for Markov chain Monte Carlo can reduce
+the number of expensive likelihoods evaluations required to approximate a posterior expectation.
+Delayed-acceptance uses a surrogate, or approximate, likelihood to avoid evaluation of the expensive
+likelihood when possible. Within the sequential Monte Carlo framework, we utilise the history
+of the sampler to adaptively tune the surrogate likelihood to yield better approximations of the
+expensive likelihood, and use a surrogate first annealing schedule to further increase computational
+efficiency. Moreover, we propose a framework for optimising computation time whilst avoiding
+particle degeneracy, which encapsulates existing strategies in the literature. Overall, we develop a
+novel algorithm for computationally efficient SMC with expensive likelihood functions. The method
+is applied to static Bayesian models, which we demonstrate on toy and real examples, code for which
+is available at https://github.com/bonStats/smcdar.
+Keywords Bayesian statistics · Delayed-acceptance · Approximate likelihood · Whittle likelihood · MCMC
+Acknowledgements JJB is a recipient of a PhD Research Training Program scholarship from the Australian
+Government. JJB, AL, and CD thank the Australian Research Council (ARC) Centre of Excellence for Mathematical
+and Statistical Frontiers for financial support (CE140100049). AL and CD were supported by an ARC Research
+Council Discovery Project (DP200102101). AL was supported by an EPSRC grant (EP/R034710/1) and received
+travel funding from the Statistical Society of Australia. JJB and CD also thank the Centre for Data Science at QUT for
+support.
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+1
+
+Introduction
+
+A significant barrier for statisticians and practitioners is the computational requirements for handling complex statistical
+models with challenging likelihood functions. Particularly in Bayesian modelling, computationally expensive likelihoods
+can impede inference and cause drastic reductions in accuracy on a limited computational budget.
+Bayesian statistics is becoming more popular in a growing number of disciplines due to its principled framework for
+uncertainty quantification in parameter estimation, model selection, and prediction. To keep up with practitioners
+desire to develop and use more sophisticated and realistic stochastic models, there is a demand for improved statistical
+methodology for parameter estimation and model selection from data.
+This article focuses on sequential Monte Carlo (SMC, Chopin 2002, Del Moral et al. 2006), a theoretically justifiable
+method for Bayesian parameter estimation and model selection. SMC works by propagating a set of weighted samples
+(called particles) through a sequence of distributions connecting a simple distribution to a more complex distribution
+that is difficult to sample from directly. SMC for Bayesian inference typically has the posterior distribution as its final
+target.
+The basic ingredients of SMC are reweighting, resampling, and mutation of the particles. SMC can be appealing for a
+wide variety of inference problems as it can handle multimodality, is easily parallelisable as well as adaptable, and
+provides an estimate of the posterior normalising constant (the evidence, which can be useful for model selection).
+Despite the widespread success of SMC, it can involve a large number of likelihood evaluations, which is expensive for
+models with computationally intensive likelihood functions.
+An alternative and popular method for Bayesian sampling is Markov chain Monte Carlo (MCMC), which involves
+constructing a Markov chain with the target posterior as its limiting distribution. The cornerstone of MCMC, the
+Metropolis-Hastings (MH) algorithm (Metropolis et al. 1953, Hastings 1970), also suffers computationally when the
+likelihood function is expensive. An alternative MCMC kernel, delayed-acceptance (DA), can be used to alleviate some
+of this computational burden (Fox & Nicholls 1997, Christen & Fox 2005). This method uses a cheap surrogate of the
+target to perform an initial screening phase of each proposed parameter value in MCMC. It resembles the MH kernel,
+but with two stages.
+In this paper, we use the terms surrogate likelihood and surrogate posterior to refer to a particular approximate
+likelihood and posterior, respectively. Using the DA kernel, if the proposal is a poor candidate for the target distribution,
+according to the surrogate, it will have a high probability of being rejected without needing to evaluate the expensive
+likelihood. If the surrogate can accurately predict which proposals are likely to be accepted or rejected using the actual
+likelihood, a more efficient MCMC algorithm can be expected. Issues can arise when the tails of the surrogate are
+mismatched to the target, but there are adjustments that can be made to address this (Banterle et al. 2019).
+For DA-MH to be successful, the surrogate must be (i) relatively cheap and (ii) roughly proportional to the posterior as
+a function of the parameter. In some applications, a cheap version of the model may be directly available, such as the
+linear noise approximation for Markov processes (Elf & Ehrenberg 2003, Stathopoulos & Girolami 2013). In other
+applications, a general surrogate can be developed using ideas from emulation, for example regression trees (Sherlock
+et al. 2017) and Gaussian processes (Conrad et al. 2016, Drovandi et al. 2018). In the former scenario, the cheap
+approximation may lack sufficient flexibility to satisfy (ii). In the latter scenario, the training region for the emulator
+can be hard to identify and again might not be flexible enough to satisfy (ii).
+The aim of this paper is to develop novel delayed-acceptance methods that are efficient and automated by harnessing
+the SMC framework. DA has been leveraged in SMC previously in the setting of approximate Bayesian computing
+(Everitt & Rowińska 2017). We propose surrogate accelerated SMC to improve delayed-acceptance, and use of
+surrogate likelihoods in SMC, through three avenues, which also constitute the main contributions of this work. Firstly,
+delayed-acceptance can be used directly in the mutation step of the SMC algorithm, reducing costly evaluations of
+the likelihood. Secondly, the particles can be used to tune the surrogate likelihood to better match the full likelihood.
+2
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Lastly, we can change the annealing strategy of SMC to only use the surrogate likelihood at first, then anneal to the full
+posterior which then uses the full likelihood. These adaptations are made possible from access to the population of
+particles in SMC.
+In creating our new SMC sampler, we also develop a framework for adaptively minimising the computation time
+accrued in the mutation step of SMC whilst achieving a minimum level of particle diversification. This framework
+encompasses existing strategies in the literature with appropriate approximations.
+The paper proceeds as follows. Section 2 provides an overview of SMC, whilst Section 3 introduces the delayedacceptance Metropolis-Hastings algorithm. In Section 4 we discuss existing tuning strategies for mutation kernels
+in SMC and propose a framework for such strategies in the context of MH kernels. Section 5 extends our tuning
+framework to delayed-acceptance in SMC, and discusses the other ways surrogate likelihoods can be utilised for
+improved computationally efficiency. Section 6 contains a simulation study investigating the effect of computation cost
+differentials between the surrogate and full likelihood functions, as well as different tuning parameters and strategies.
+Section 7 applies our methods to times series models using the Whittle likelihood approximation (Whittle 1953).
+
+2
+
+Sequential Monte Carlo
+
+Sequential Monte Carlo generates samples from a sequence of distributions forming a bridge between a simple initial
+distribution, that is easy to sample from, and a final target distribution. The target distribution is generally the posterior
+distribution in Bayesian analysis. In this paper we consider a power-likelihood path connecting the prior, or other
+starting distribution, to the posterior distribution. As such, we use this temperature annealed sequence to illustrate SMC
+methodology, which takes the form
+pt (θ|y) ∝ p(θ|y)γt p0 (θ)1−γt ,
+p(θ|y) ∝ p(y|θ)π(θ)
+where p(θ|y) is the posterior density, p(y|θ) is the likelihood implied by a statistical method assumed to derive observed
+data y and is parameterised by θ, π(θ) is the prior distribution, and 0 = γ0 < γ1 < · · · < γT = 1. The ultimate
+target distribution is the posterior pT (θ|y) ≡ p(θ|y). The sequence of targets begins with the initial distribution p0 (θ)
+when the annealing parameter is γt = 0 and transitions to the target posterior by steadily increasing γt and ultimately
+terminates at γT = 1. It is often the case that the prior is chosen to be the initial distribution by taking p0 (θ) = π(θ),
+resulting in likelihood tempering of the form pt (θ|y) ∝ p(y|θ)γt π(θ).
+At each iteration of the SMC algorithm, the tth target distribution pt is represented by a weighted empirical measure
+p̂N
+t =
+
+N
+X
+
+Wti δθit (θ)
+
+i=1
+i
+using N particles, θ it , each associated with weights Wti , such that N
+i=1 Wt = 1. The empirical measure can be used to
+approximate expectations with respect to pt , and ultimately the posterior.
+P
+
+As stated, an SMC algorithm iterates through reweighting, resampling and mutation steps to migrate the population of
+particles from p0 (θ) to p(θ|y). For static Bayesian models under posterior tempering, the reweighting step uses the
+N
+current particles and weights from p̂N
+t−1 , to generate the next set of particles and weights for p̂t . The new weights are
+i
+Wti ∝ wti = Wt−1
+
+pt (θ it−1 |y)
+pt−1 (θ it−1 |y)
+
+and the updated particles and normalised weights are given by
+θ it = θ it−1 ,
+
+wi
+Wti = PN t
+
+k
+k=1 wt
+
+3
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+for i = 1, . . . , N .
+We can measure the quality of the SMC sample at iteration t via the effective sample size (ESS). The ESS is often
+estimated via the normalised weights
+N
+X
+ESSt = 1/
+(Wti )2 .
+(1)
+i=1
+
+When the ESS drops below some threshold S (often set at N/2) an intervention is required to prevent degeneracy in
+i N
+the particle set. Resampling N particles from the particle set {θ it }N
+i=1 with weights {Wt }i=1 produces an unweighted
+i
+empirical measure (Wt = 1/N ) which also approximates the current tempered distribution. The resampling process
+duplicates particles with relatively high weights and drops those with relatively small weights so that the SMC algorithm
+can better explore high probability regions of the posterior. A number of resampling strategies are available including
+multinomial, stratified, or residual resampling (Kitagawa 1996, Liu & Chen 1998).
+In practice, ESSt (γt ) only depends on the next annealing parameter γt since the particle values, θ t , are fixed during
+the reweighting stage. As such, we can select γt adaptively via the bisection method bounded by (γt−1 , 1] such that
+ESSt (γt ) ≈ S, where S is the targeted ESS (Jasra et al. 2011, Beskos et al. 2016). If such a strategy is chosen then the
+particles are resampled every iteration.
+To diversify the resampled particle set (which is now likely to contain duplicates), the particles can be perturbed with an
+MCMC kernel with invariant distribution pt . For simplicity, and consistency with other approaches in the literature (see
+Chopin 2002, Jasra et al. 2011, Beskos et al. 2016, for example), a Metropolis-Hastings kernel is used with proposal
+distribution, qh , given by a multivariate normal (MVN) random walk
+qh (θ ∗ |θ t ) = N (θ ∗ ; θ t , h2 Σ),
+
+(2)
+
+where, in this case, the proposal distribution has step size, h, as a tuning parameter. For other kernels however, a vector
+of tuning parameters may be appropriate. The covariance matrix Σ can be set to the sample covariance estimated from
+the weighted particles before resampling, a choice adopted in our demonstrations in Sections 6 and 7.
+A proposed update, or proposal θ i∗ , is made for the ith particle, θ it , by drawing a random variable according to (2). In
+general, the proposal is accepted as the new value of the particle with probability
+α(θ ∗ , θ t ) = min {1, r(θ ∗ , θ t )} , with r(θ ∗ , θ t ) =
+
+pt (θ ∗ |y)qh (θ t |θ ∗ )
+,
+pt (θ t |y)qh (θ ∗ |θ t )
+
+where, in this case, r can be simplified to pt (θ∗ |y)/pt (θt |y) due to the symmetry of the MVN proposal distribution. If the
+proposal is rejected, the value of the particle remains unchanged. For a generic mutation kernel, Kφ (θ, ·), we will refer
+to the tuning parameters as the vector φ henceforth.
+It is often the case that one iteration of an MCMC kernel is not sufficient to diversify the particle set adequately. One
+can choose the kernel to be a cycle of primitive MCMC kernels, and it is often the case that SMC algorithms apply a
+given kernel multiple times for the mutation step. Whilst the number of repeats can be fixed, there are several adaptive
+methods for tuning the number of cycles required. Such adaptive methods can be informed by a pilot run of the mutation
+step (Drovandi & Pettitt 2011, Salomone et al. 2018), or evolve based on probabilistic rules (Fearnhead et al. 2013). We
+better explore these tuning methods in Sections 4 and 5 where we present our framework for tuning kernels based on
+minimal diversification and computation time.
+We present a generic description of an adaptive SMC for static Bayesian models in Algorithm 1. This algorithm
+summarises the methodology outlined in this section for a particular instance of SMC, a resample-move algorithm
+(Gilks & Berzuini 2001) with power-likelihood annealing. Using the resample-move algorithm as a prototype simplifies
+the exposition of this paper, however the developments we make are applicable to a much wider class of SMC
+algorithms. The mutation kernel, Kφ (θ, ·), in Algorithm 1 will typically be the Metropolis-Hastings kernel, or the
+delayed-acceptance kernel discussed in Section 3 in the case of expensive likelihoods.
+4
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Algorithm 1 Adaptive resample-move sequential Monte Carlo for static Bayesian models
+Input: Number of particles, N ; Initial distribution, p0 ; Family of MCMC kernels, Kφ ; Kernel tuning set, Φ; ESS
+threshold, S; Maximum mutation steps, M .
+1. Initialisation.
+(a) t = 0, γ0 = 0, and W0i = N1 for i ∈ {1, . . . , N }
+(b) Simulate θ i0 ∼ p0 for i ∈ {1, . . . , N } (perhaps from a previous SMC run)
+2. While γt < 1 increment t, then iterate through
+(a) Calculate γt = supγ∈(γt−1 ,1] {ESSt (γ) ≥ S}, the new temperature using the bisection method
+p (θ i
+
+wi
+
+|y)
+
+t
+t−1
+i
+then normalise W̌ti = PN t wk for i ∈ {1, . . . , N }
+(b) Compute new weights wti = Wt−1
+pt−1 (θ it−1 |y)
+t
+k=1
+PN
+(c) Resample particle θ it ∼ i=1 W̌ti δθit−1 (·) then set Wti = N1 for i ∈ {1, . . . , N }
+
+(d) Tune the mutation kernel, Kφ , by selecting φ∗ ∈ Φ in two steps, (d1) and (d2) (details in subsequent
+sections)
+i
+
+i
+
+(e) For s = 1, 2, . . . , M mutate particle θ̌ s ∼ Kφ∗ (θ̌ s−1 , ·) for i ∈ {1, . . . , N }
+i
+
+(f) Update particle θ it = θ̌ M for i ∈ {1, . . . , N }
+Output: Particles {θ iT }N
+i=1 such that γT = 1.
+
+3
+
+Delayed-acceptance Metropolis-Hastings
+
+Expensive likelihoods can considerably slow down Bayesian analysis when using computational methods for posterior
+approximation. In Metropolis-Hastings routines, one remedy is delayed-acceptance which uses a surrogate likelihood
+to first test whether a proposal is worthy of evaluation on the expensive full likelihood. If the surrogate is a good
+approximation to the full likelihood then this can be used to reject poor proposals early and avoid using unnecessary
+computation time evaluating the full likelihood.
+Delayed-acceptance has its origins in Bayesian conductivity imaging (Fox & Nicholls 1997) followed by a more
+complete account in Christen & Fox (2005) who formalised the ergodic correctness of the DA-MH algorithm. More
+recently, Banterle et al. (2019) proposed a modified version of delayed-acceptance which is robust to poor tail-coverage
+by the surrogate likelihood. They explore bounds for the variance of delayed-acceptance compared to standard
+Metropolis-Hastings. We use this version of delayed-acceptance in our applications of SMC.
+Delayed-acceptance has been used to speed up a number of costly MCMC algorithms including pseudo-marginal
+methods (Golightly et al. 2015, Wiqvist et al. 2018), approximate Bayesian computing (ABC, Everitt & Rowińska
+2017), and Bayesian inverse problems (Cui et al. 2011). It has also been combined with data subsampling (Quiroz et al.
+2018) and consensus MCMC (Payne & Mallick 2018) to produce more general algorithms for accelerated MCMC. It is
+worth noting however, whilst delayed-acceptance targets the correct stationary distribution, not all of the aforementioned
+methods share this property after further approximations are made.
+The surrogate likelihood in delayed-acceptance can be a deterministic approximation, such as the Linear Noise
+Approximation (LNA) for stochastic kinetic models (Golightly et al. 2015), but need not be. In particular Sherlock et al.
+(2017) and Wiqvist et al. (2018) use adaptive non-parametric approximations to the full likelihood. The former uses a
+nearest-neighbour approximation whilst the latter use a Gaussian process for the log-likelihood, in a similar manner to
+Drovandi et al. (2018).
+5
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+More theory for delayed-acceptance has been considered by Sherlock et al. (2015), who assess the asymptotic efficiency
+of DA in random walk Metropolis and pseudo-marginal random walk Metropolis. Their theoretical analysis provides
+some practical guidelines for tuning DA algorithms but is tailored to MCMC.
+Related methods for reducing computation cost for Bayesian models without approximation include early rejection
+(Solonen et al. 2012). Early rejection partitions the posterior into a monotonically decreasing ordering where the
+cumulative MH ratio can be checked sequentially and rejected as soon as a proposal is deemed infeasible. No
+approximation to the original MH kernel is made, instead early rejection relies on partial calculation of the posterior
+density at each iteration. Such a partition has also been used for ABC. In particular, early rejection based on the prior
+can avoid the expensive simulation required to evaluate the indicator kernel (Everitt & Rowińska 2017). Lazy ABC
+(Prangle 2016) is another example of work in speeding up Bayesian computation. Lazy ABC uses a random stopping
+rule to end simulations that are unlikely to result in a feasible parameter, and ensures an unchanged target distribution
+by reweighting. Like early rejection in ABC, this can be highly effective if the simulations are costly.
+As mentioned, delayed-acceptance has been used in sequential Monte Carlo previously by Everitt & Rowińska (2017)
+for ABC where the surrogate model is a cheap, but approximate simulator. The novel adaptation strategy we describe
+can also be used in ABC-SMC, but is not limited to this type of Bayesian inference.
+The general delayed-acceptance routine extends the standard Metropolis-Hastings, outlined in Section 2, into several
+steps. The standard MH acceptance probability α(θ ∗ , θ) is decomposed into two or more distinct acceptance probabilities for delayed-acceptance. For simplicity, we will describe and use only two acceptance probabilities in this paper
+but the ideas can be applied to several stages of surrogate models. For a given particle θ t , at iteration t of the SMC
+algorithm, the sequential acceptance probabilities in delayed-acceptance are
+αs (θ ∗ , θ t ) = min {1, rs (θ ∗ , θ t )} , for s = 1, 2 with
+r1 (θ ∗ , θ t ) =
+
+p̃t (θ ∗ |y)qφ (θ t |θ ∗ )
+p̃t (θ t |y)qφ (θ ∗ |θ it )
+
+
+γ
+pt (θ ∗ |y)p̃t (θ t |y)
+p(y|θ ∗ )p̃(y|θ t ) t
+r2 (θ ∗ , θ t ) =
+=
+pt (θ t |y)p̃t (θ ∗ |y)
+p(y|θ t )p̃(y|θ ∗ )
+where p̃t (θ|y) ∝ [p̃(y|θ)π(θ)]γt p0 (θ)1−γt is the annealed surrogate posterior. The delayed-acceptance MH step
+proceeds in two parts. First test the proposal using only the (computationally inexpensive) surrogate likelihood, by
+provisionally accepting the proposal with probability α1 (θ ∗ , θ t ). Second, if accepted by the surrogate likelihood,
+accept the proposal definitively with probability α2 (θ ∗ , θ t ) which accounts for the discrepancy between the surrogate
+and full likelihood ensuring overall that the correct MH ratio has been used. Proposals that are rejected during the initial
+screening by the surrogate likelihood are not evaluated by the full likelihood, thus saving computational time when the
+surrogate is representative of the full likelihood.
+We use a robust delayed-acceptance method proposed by Banterle et al. (2019) who have adjusted the standard delayedacceptance routine to allow some proposals to bypass the surrogate testing with low probability. This mitigates potential
+stability issues, for example if the approximate likelihood has too light tails relative to the full likelihood.
+In this paper we generalise the method for tuning kernel parameters and iteration number put forth by Salomone et al.
+(2018) as accounting for computation time becomes a more pressing issue with expensive likelihood functions. The
+framework we propose for tuning kernel parameters and choosing the number of cycles for each SMC mutation step is
+detailed in the next two sections, for both the MH and delayed-acceptance kernels.
+
+4
+
+SMC for expensive likelihoods
+
+Our research is motivated by seeking efficient use of adaptive delayed-acceptance algorithm within SMC. In this section,
+we first develop a novel framework for optimising the number of mutations cycles used in a single SMC iteration and
+6
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+demonstrate how this framework encompasses existing approaches in the literature. We then utilise and extend the
+framework to optimise delayed-acceptance within SMC in Section 5.
+The mutation step in SMC algorithms requires careful consideration when the likelihood is expensive. On the one
+hand, the diversification of particles is crucial in maintaining a representative and non-degenerate particle population,
+but this comes at the computational cost of evaluating the expensive likelihood frequently. In particular, when using
+delayed-acceptance we would like to lower the first stage acceptance rate whilst increasing the number of iterations to
+significantly reduce the number of expensive likelihood evaluations.
+Several adaptive SMC (and MCMC) algorithms exist that aim to ensure sufficient diversification, but these are yet to
+explicitly address the issue of the associated computational cost. Our major contribution is to frame the computational
+cost in SMC with and without delayed-acceptance as an optimisation problem. To begin let C(k, φ) be the cost of k
+cycles of the MCMC kernel with tuning parameters φ belonging to the set Φ. The tuning parameters considered for the
+optimisation may be all of the available parameters for the proposal, or a subset of these parameters. This is the case for
+stage (d2) of Algorithm 1 as parameters chosen during stage (d1) remain fixed.
+We wish to minimise this cost whilst maintaining some particle diversification condition, D(k, φ) ≥ d. Under such
+conditions, an appropriate formulation of the optimisation is
+arg min C(k, φ) where D = {(k, φ) ∈ Z+ × Φ : D(k, φ) ≥ d}
+
+(3)
+
+(k,φ)∈D
+
+for some minimum threshold d. For example we expect an appropriate, but approximate, cost function for an MH
+kernel to be
+C(k, φ) = k × LF
+
+(4)
+
+where LF is the cost of evaluating the likelihood, and k is the number of cycles the MCMC kernel iterates for. The
+feasible set, D, specifies combinations of k and φ which will result in sufficient particle diversification. In the discussion
+that follows we suppress the notation that (k, φ) ∈ Z+ × Φ when defining feasible sets. We also note if some elements
+of φ are fixed then Φ should be replaced by ΦF = {φ ∈ Φ : φi = φ∗i for i ∈ F }, where F is a set of indices denoting
+the restricted tuning parameters, and φ∗i are the corresponding fixed values. This will be the case when some tuning
+parameters are determined prior to the optimisation considered in (3) or chosen by the user.
+To make the optimisation tractable in practice we will perform a pilot run of the MCMC kernel over a grid of tuning
+parameters for φ. This equates to choosing Φ to be such a grid. The pilot run will assist in estimating the quantities
+required to perform the optimisation. This is not the only strategy possible of course, but we have found it to perform
+well. The general optimisation problems described will be transferable to other strategies one might adopt. As
+mentioned, some elements of φ may already be fixed from the tuning process in stage (d1) of Algorithm 1. For example,
+the proposal variance may be calculated from the weighted particles and fixed at this value. We defer the discussion of
+step (d1) until Section 5.2. The current section is concerned with the optimisation in step (d2).
+To develop specific, but potentially approximate, solutions of (3) we first must consider the feasible sets imposed by an
+appropriate diversification criterion. In Section 4.1 we study our main criterion based on the expected squared jumping
+distance (ESJD). We also provide details for an alternative criterion using the MH acceptance probability to ensure
+diversification. This alternative may be helpful when a notion of distance is not easily defined for the parameter space,
+but its discussion is deferred to Appendix A.1 for brevity. Both criteria relate to existing practices in the SMC literature
+which we address in their respective sections.
+In what follows we consider the process of tuning the mutation step at a given iteration of the SMC sampler. We assume
+that one evaluation of the full likelihood costs LF units, and are concerned with using k cycles of a parameterised
+MCMC kernel as our mutation step.
+7
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+4.1
+
+Jumping distance diversification
+
+As with all Monte Carlo samplers, it is difficult to optimise the variance of estimators in real time. For SMC, variance is
+introduced when the set of particles degenerate, and we can avoid high variance by mutating particles to ensure diversity.
+In this sense, the ESJD is a good candidate measure for particle diversification in SMC as it balances the trade-off
+between decreasing acceptance rates and increasing jump sizes (and vice versa) under different tuning parameters
+in the MH proposal. This is somewhat related to the motivation for ESJD in MCMC, in that Pasarica & Gelman
+(2010) used ESJD due to the equivalence between maximising the ESJD and minimising a Markov chain’s first-order
+autocorrelation.
+The ESJD criterion has been applied to SMC by Fearnhead et al. (2013) and Salomone et al. (2018). In particular,
+Fearnhead et al. (2013) adaptively tuned the kernel by drawing parameters from a set that was reweighted and mutated
+based on their ESJD performance in previous iterations much like SMC itself. Salomone et al. (2018), on the other
+hand, found good performance by allocating a tuning parameter from a candidate set to each particle during a pilot
+run of the mutation step, and selecting the tuning parameter with the highest median ESJD. This parameter is used in
+subsequent mutation steps (within the same SMC iteration) until a threshold for the total median ESJD is met. This
+second criterion is the one we choose to generalise as it is more amenable to the calculations required to apply the
+optimisation in (3) to delayed-acceptance in SMC.
+We start by defining the conditional ESJD, which will be used as the starting point for formalising the criterion in
+Salomone et al. (2018). For the sth mutation cycle on a given particle, define the conditional ESJD as the conditional
+expectation
+
+J(θ s−1 , θ ∗ ) = E kθ s − θ s−1 k2Σ | θ s−1 , θ ∗
+(5)
+where θ s−1 is the current position of the particle, θ ∗ is the proposed move for the particle, and k · k2Σ denotes the
+squared Mahalanobis distance with covariance matrix Σ. For an MH kernel, the conditional ESJD can be written as
+J(θ s−1 , θ ∗ ) = kθ ∗ − θ s−1 k2Σ α(θ s−1 , θ ∗ ),
+
+(6)
+
+where α(θ s−1 , θ ∗ ) is the MH acceptance probability of moving from θ s−1 to θ ∗ , and s = 1, 2, . . . , k is the current
+cycle of the mutation kernel. The ESJD of Pasarica & Gelman (2010) is found by taking the expectation with respect to
+the conditional values in (6) with distributions
+θ s−1 ∼ pt (θ|y) and (θ ∗ | θ s−1 ) ∼ qφ (θ s−1 , ·)
+
+(7)
+
+where qφ is the proposal distribution of the MH kernel. We will denote the idealised ESJD random variable, or jumping
+distance, generated during iteration s of the SMC algorithm as
+Js (φ) = kθ ∗ − θ s−1 k2Σ α(θ s−1 , θ ∗ )
+where θ ∗ and θ s−1 are approximately distributed according to (7), due to a finite number of particles.
+The first jumping distance-based diversification criterion we consider is the feasible set Dp defined as
+!
+k
+X
+Dp = {(k, φ) : P (k, φ) ≥ pmin } where P (k, φ) = P
+Js (φ) ≥ d
+
+(8)
+
+s=1
+
+for some quantile d > 0.
+Unfortunately, using the general jumping distance criterion in (8) to select the tuning parameters with a pilot MCMC
+run is challenging since it depends on k cycles of the mutation kernel. To simplify, we will first limit our focus to the
+median, but note our arguments can apply to any chosen quantile. Let the feasible set Dm be
+( k
+)
+X
+Dm = {(k, φ) : D(k, φ) ≥ d} where D(k, φ) = median
+Js (φ)
+(9)
+s=1
+
+8
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+and note that Dm = Dp when pmin = 0.5. This criterion is still relatively difficult to optimise, so we use an upper
+bound found by Jensen’s inequality for multivariate medians (Merkle 2010, Theorem 5.2) to develop an approximate
+optimisation problem. The new, and tractable, optimisation problem replaces D(k, φ) in (9) with
+D̃(k, φ) = k × median {J1 (φ)}
+
+(10)
+
+where J1 (φ) is the first jumping distance with respect to the tuning parameter(s) φ. In practice, each J1 (φ) is estimated
+using a pilot run of the mutation step. The approximation can be thought of as assuming the first jumping distance is
+representative of the jumping distances for subsequent steps. Under this criterion, a diversification threshold of d is
+achieved when the median of the jumping distance from a single cycle is greater than d/k, the average distance per total
+number of cycles.
+Using D̃(k, φ), rather than the original D(k, φ), imposes a stronger condition on the diversification requirement during
+the mutation step, as outlined in Proposition 1.
+Proposition 1 Consider the feasible sets Dm and D̃m , as
+Dm = {(k, φ) : D(k, φ) ≥ d}
+
+where
+
+D(k, φ) = median
+
+( k
+X
+
+)
+Js (φ)
+
+s=1
+
+n
+o
+D̃m = (k, φ) : D̃(k, φ) ≥ d
+
+where
+
+D̃(k, φ) = k × median {J1 (φ)}
+
+For a given φ, if Js (φ), s = 1, 2, . . . , k, are iid then D̃m ⊆ Dm .
+Imposing the feasible set D̃m on the optimisation problem (3) ensures the weaker condition of the feasible set Dm also
+holds. This motivates the use of D̃m as an approximation of the intended optimisation. The proof of Proposition 1 is in
+Appendix A.2.
+With the approximate diversification criterion, D̃m and a MH cost objective function, we can simplify the general
+optimisation (3) to coincide with the rule given in Salomone et al. (2018).
+Proposition 2 Assume the cost function is C(k, φ) = k × LF , approximating the cost of a standard MetropolisHastings step, and diversification criterion is imposed by the feasible set D̃m . The solution to (3) will be equivalent
+to
+arg max median {J1 (φ)} .
+
+(11)
+
+φ∈Φ
+
+A proof is in Appendix A.3. Proposition 2 provides further justification for the median ESJD tuning rule (Salomone
+et al. 2018), the authors having found it useful for choosing a minimum number of mutation cycles to avoid degenerate
+particle populations.
+To apply this principle in practice we can use a pilot run of the mutation step choosing Φ as a discrete grid in order to
+make this problem tractable. Our approach is to randomly assign each particle a value from a relatively small pool of
+candidates, generally a grid of reasonable values. For example, when φ = [h] — the step size in a MVN proposal —
+we could take Φ = {0.2, 0.4, 0.6, 0.8} and assign these values to each particle using a random partition (of equal size)
+of the particles. The median jumping distance, mφ = median {J1 (φ)} for each φ ∈ Φ, can then be approximated by
+ i
+m
+d
+φ = median J1 i∈S
+φ
+
+where J1i is the jumping distance from the ith particle in the pilot run, and {Sφ : φ ∈ Φ} is a partition where each Sφ
+describes the allocation of particles to each parameter value, φ.
+The main benefit of using a grid for the optimisation is to ensure that the procedure is simple and unburdensome
+computationally. There are other possibilities however, which may be more appropriate in higher dimensions of φ. For
+example, if assigning each particle a unique value of φ, running a non-linear regression to generate an estimate of the
+median jumping distance may be feasible.
+9
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+5
+
+Delayed-acceptance SMC
+
+So far we have set up the computational optimisation problem we wish to solve, and shown how it applies to jumping
+distance diversification in Section 4.1. The solutions we derive for the optimal tuning parameters correspond to mutations
+using cycles of MH kernels in SMC. We now extend the optimisation framework to cycles of the delayed-acceptance
+kernel.
+Under two-stage delayed-acceptance the optimisation now has the objective function
+C(k, φ) = k(LS + α1 (φ)LF )
+
+(12)
+
+which can be interpreted as k MCMC iterations, each with cost LS for evaluating the approximate likelihood and
+additional cost LF for evaluating the full likelihood which occurs with average probability α1 (φ), and is dependent on
+the tuning parameters of the proposal distribution. Combined with the chosen diversification criterion, this optimisation
+is somewhat more involved. Our approach is to (again) rely on taking the possible tuning parameter set, Φ, to be a
+small finite set of values. This set should be much smaller than the total number of particles so that the pilot run can
+effectively estimate the parameters required to solve the (approximate) optimisation.
+For delayed-acceptance with an adaptive Gaussian proposal distribution the tuning parameter φ is the step size h. A
+pilot run of the mutation step is performed where the ith particle is randomly allocated to group Sφ associated with a
+particular grid point, φ ∈ Φ, whilst ensuring evenly sized groups.
+The first stage acceptance probability can be estimated for each φ ∈ Φ by averaging within the groups to yield α
+b1 (φ),
+whilst the average likelihood costs LF and LS can be estimated using all of the pilot runs. These estimates allow us to
+approximate the first component of the optimisation, the computational effort C(k, φ). In order to ensure the jumping
+distance threshold is met, we need to estimate the overall acceptance probability, and provide a means to approximate
+the total (additive) jumping distance after k mutation cycles – based only on one pilot run. The general strategy is to
+take Φ as a discrete grid, estimate the minimum number of cycles required to reach the diversification threshold for
+each φ ∈ Φ, then find the φ with minimal cost.
+∗
+Once a pair of tuning parameters and required iterations has been found, (φ∗ , kφ
+), one can either iterate the mutation
+
+∗
+∗
+step kφ times (kφ − 1 is also an option), or monitor the empirical diversification threshold, D {J i }N
+i=1 , after each
+mutation step until it has been met. We choose the latter for our simulation study in Section 6 and example using
+the Whittle likelihood in Section 7. This adaptive monitoring is described in Algorithm 2 along with details for
+incorporating a pilot run into the mutation component of SMC to optimise the tuning parameters.
+
+To include such adaptivity in SMC we replace steps (d2) and (e) of Algorithm 1 with Algorithm 2. Note that the
+
+empirical diversification criterion, D {J i }N
+i=1 , is the median of the accumulated squared jumping distances across the
+particles when using ESJD diversification.
+5.1
+
+Estimating the optimal kernel parameters
+
+The main hurdle in choosing the optimal kernel parameters with cost function (12) and finite discrete set for Φ is
+determining the minimum number of MCMC cycles required to satisfy the diversification criterion. This section details
+several possible methods for this important problem, followed by Algorithm 3 which describes the overall process of
+choosing the parameters.
+To estimate the number of cycles k required for each element φ ∈ Φ to achieve the required jumping distance threshold
+in (10) we can use a pilot run of the mutation step. After such a pilot run we have a set of realisations of the ESJD for
+each tuning parameter, that is, we have observed values for J1 (φ). Fitting an amenable model to these realisations will
+allow us to estimate how many cycles are required for diversification under each parameter. We propose three such
+methods for modelling the expected squared jumping distance used to estimate the required number of cycles.
+10
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Algorithm 2 SMC mutation with pilot step for tuning parameters and ESJD diversification criterion monitoring
+Input: Current particle set, {θ it }N
+i=1 ; Family of MCMC kernels, Kφ ; Kernel tuning set, Φ; Diversification criterion
+threshold, d.
+(d2) Pilot mutation step, set s = 0, then
+(i) Allocate particles by partition
+
+S
+
+φ∈Φ Sφ = {1, . . . , N }
+
+i
+
+(ii) Set φ = φ for i ∈ Sφ , for each φ ∈ Φ
+i
+
+i
+
+(iii) Mutate particles1 θ̌ 0 ∼ Kφi (θ it , ·) and store proposals θ̌ ∗ for i ∈ {1, . . . , N }
+i
+
+(iv) Calculate ESJD value J0i = J(θ it , θ̌ ∗ ) as in (6) with Σ̂ from population of particles
+(v) Calculate optimal tuning parameter φ∗ (see Algorithm 3)
+
+(e) While median {Jsi }N
+i=1 < d, increment s, then iterate through
+i
+
+i
+
+i
+
+(i) Mutate particles1 θ̌ s ∼ Kφ∗ (θ̌ s−1 , ·) and store proposals θ̌ ∗ for i ∈ {1, . . . , N }
+i
+
+i
+
+i
+(ii) Update diversification value Jsi = Js−1
++ J(θ̌ s−1 , θ̌ ∗ ) for i ∈ {1, . . . , N }
+i
+
+Output: Updated particle values {θ̌ s }N
+i=1
+1
+
+Some additional information from the mutation step is required for diversification criterion calculation and tuning
+parameter optimisation, e.g. proposal values and acceptance probabilities.
+
+5.1.1
+
+Median method
+
+The first model uses the same principles as the median method described in Section 4.1, whereby the minimum number
+of cycles k is approximated by
+∗
+kφ
+= min {k ∈ Z+ : k × median{J1 (φ)} ≥ d} .
+
+(13)
+
+∗
+In practice the number of cycles is then chosen by kφ
+= dd/median{J1 (φ)i }i∈Sφ e, where J1 (φ)i is the realisation of
+the ESJD for the ith particle. We refer to this process as the median method.
+
+5.1.2
+
+Gamma method
+
+We may also model the jumping distances parametrically, which we describe as follows. The ESJD are positive random
+variables generated from the normalised proposal distribution distance multiplied by the acceptance probability. In
+the case of a multivariate normal proposal, the use of the squared Mahalanobis distance results in the proposed jumps
+having a Chi-squared distribution with degrees of freedom p. This motivates one choice of model for the expected
+squared jumping distance – the gamma distribution. It has the desirable properties of having positive support and the
+sum of gamma random variables is also gamma, providing a means to estimate how many iterations are required to
+achieve the minimum diversification threshold.
+Under the gamma model, for each group of jumping distances, {J1 (φ)i }i∈Sφ , indexed by φ we fit a gamma distribution
+to obtain the parameter estimates for aφ and bφ , the shape and rate respectively. Based on these parameters, the total
+ESJD of k cycles is approximated by
+k
+X
+c
+Js (φ) ∼ G(k ac
+(14)
+φ , bφ )
+s=1
+
+using the additive property of the gamma distribution. We can then calculate the minimum iterations for each parameter
+φ,
+(
+!
+)
+k
+X
+∗
+kφ
+= min k ∈ Z+ : P
+Js (φ) ≥ d ≥ pmin
+(15)
+s=1
+
+11
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+by iterating through k = 1, 2, . . . using the complementary cumulative distribution function (CCDF) of the gamma
+distribution in (14) and noting the monotonicity in k of the required probability. If ac
+φ is small, it may be pragmatic to
+do a line search rather than iterate through each k = 1 then k = 2 et cetera.
+5.1.3
+
+Bootstrap method
+
+We also suggest a non-parametric alternative, which we refer to as the bootstrap method. Under this method we assume
+each Js (φ) for s = 1, 2, . . . is drawn from a discrete distribution with values from the pilot run {J1 (φ)i }i∈Sφ for
+∗
+φ ∈ Φ. If we assign equal probability to these draws then we can bootstrap the minimum kφ
+required. For each φ we
+continue drawing new jumping distances until the probability threshold in (15) is met. This approximates the required
+number of mutation cycles non-parametrically.
+∗
+The processes for calculating kφ
+and choosing the tuning parameter(s) is described in Algorithm 3 for both
+the gamma and bootstrap methods of the tuning parameters. Replacing steps 1(a)-(b) of Algorithm 3 with
+kg = dd/median{J1 (φg )}e describes the algorithm for the median method. Algorithm 3 is used as step (d2)(v)
+in Algorithm 2.
+
+Algorithm 3 Tuning parameter φ selection from pilot mutation run
+Input: Tuning parameter set, Φ = {φg }G
+g=1 ; Allocation of tuning parameters to particles, {Sφ }φ∈Φ ; Pilot run ESJDs,
+{J i }N
+;
+Average
+first
+stage
+acceptance
+probabilities, {b
+α1 (φg )}G
+g=1 ; Approximate computation cost of surrogate and
+i=1
+full likelihoods, LS and LF ; Minimum probability quantile, pmin .
+1. For g ∈ {1, . . . , G} iterate through
+(a) Set kg = 0 and p̂ = 0
+(b) While 
+p̂ ≤ pmin , incrementkg then update the quantile estimate:
+Pkg
+p̂ = P
+s=1 Js (φg ) ≥ d using gamma or bootstrap method (Sections 5.1.2 and 5.1.3)
+(c) Calculate Cg = C(kg , φg ) = kg (LS + α
+b1 (φg )LF )
+2. Calculate index of best tuning parameter g ∗ = arg ming∈G Cg
+Return Selected tuning parameter φg∗
+
+5.1.4
+
+Estimating overall probability of acceptance
+
+One further consideration for determining the tuning parameters with a pilot run when using delayed-acceptance, rather
+than standard Metropolis-Hastings, is required. In the case of delayed-acceptance, the overall acceptance probability is
+the product of the two acceptance probabilities (see Section 3), that is
+α(θ ∗ , θ s ) = α1 (θ ∗ , θ s )α2 (θ ∗ , θ s ).
+
+(16)
+
+However αs (θ ∗ , θ s ) is only calculated for the proposals that pass the surrogate model, hence we cannot calculate
+α(θ ∗ , θ s ) exactly for these particles without wasting computation time. As such, we run a linear regression with
+response log r(θ ∗ , θ t ), the full log ratio used in standard MH, and explanatory variable log r1 (θ ∗ , θ t ) the surrogate
+log-ratio for the acceptance rate. We also use the step size of the mutation kernel as an additional explanatory variable,
+dr = log \
+which assists when the first stage acceptance rate is small. The overall acceptance rate, log
+r(θ ∗ , θ t ), is then
+predicted for cases where the proposal was rejected in using the surrogate likelihood. We convert this to a probability
+dr), 1}.
+using the standard MH formula, min{exp(log
+Simpler strategies are possible, but were found to be ineffective. For example, using α(θ ∗ , θ s ) = α1 (θ ∗ , θ s )ᾱ2 if the
+proposal was rejected at the surrogate stage when calculating the ESJD, where ᾱ2 is the mean of the second stage
+acceptance probabilities that were calculated.
+12
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+5.2
+
+Calibrating surrogate likelihoods
+
+The surrogate likelihood can be a biased approximation of the full likelihood which impacts the effectiveness of the
+delayed-acceptance method. Within SMC, the previous evaluations of the full likelihood contain valuable information
+which we can use to tune the surrogate likelihood. We propose a generic method for calibrating the surrogate likelihood
+to better match the full likelihood during the delayed-acceptance mutation step of our SMC algorithm. The method
+is constructed to avoid evaluating the costly full likelihood by relying on the history of the particles, and so that no
+user-chosen tuning parameters are required. We begin by defining the general transformation considered with the
+corresponding optimisation problem, followed by the particular implementation we chose to explore in this paper.
+The general transformation consists of two parts. The first anneals components of the surrogate likelihood as follows.
+Qq
+Suppose the surrogate likelihood, L̃(y | θ), can be decomposed into the product L̃(y | θ) = j=1 L̃j (y | θ) then
+define the weighted-annealing transformation of the surrogate as
+ζ
+
+L̃ (y | θ) =
+
+q
+Y
+
+L̃j (y | θ)ζj .
+
+j=1
+
+In some cases the product decomposition defined by components L̃j (y | θ) will correspond to each datum,
+i.e. L̃j (y | θ) = pj (yj | θ) where pj is the probability density function for datum yj . This need not be the case,
+and if the surrogate likelihood is not decomposable we can take q = 1 or redefine the surrogate likelihood with
+additional components if appropriate. A special case of this transformation, taking q = 1 or ζi = ζ, corresponds to
+power-likelihood annealing commonly used in SMC.
+The second transformation on the surrogate likelihood is a bijection of the model parameters, Tξ , with tuning parameters ξ. Combining the annealing weights and parameter transformation, the overall parameterised surrogate likelihood
+is L̃ζ (y | Tξ (θ)).
+Prior to the mutation step in each iteration of SMC we would like to minimise a distance (or discrepancy) to find (ξ ? , ζ ? ),
+the optimal transformation, by solving
+i
+X h
+(ξ ? , ζ ? ) = arg min
+d L(y | θ), L̃ζ (y | Tξ (θ))
+(17)
+ξ,ζ
+
+θ∈H
+
+where d(x, y) is a measure of discrepancy, L(y | θ) is the full likelihood, and H is the set of particle locations to
+average across. In some circumstances, it may also be appropriate to add a penalty term to this optimisation problem.
+To reduce the cost of calibrating the surrogate likelihood in this way, H should be a subset of locations where the
+expensive likelihood, L(y | θ), has already been evaluated. For simplicity, we choose H to be the set of locations from
+the current particle set in the SMC algorithm.
+Our examples in Section 6 and 7 use the discrepancy measure to be d(x, y) = (log x − log y)2 , corresponding to the
+sum of square differences of the log-likelihood, with Tξ (θ) = θ − ξ, and the annealing weights, ζ applied to the density
+of each datum. The transformation Tξ serves to correct for bias in the surrogate likelihood, whilst the ζ act to flatten or
+steepen the surrogate as needed. This is a relatively simple choice, for which we formulate an approximate optimisation,
+and serves to illustrate that even simple calibration can be useful for delayed-acceptance methods.
+We approximate the solution for (17) by first minimising the discrepancy with respect to ξ with ζ = 1, followed by a
+conditional optimisation with a lasso penalty (Tibshirani 1996) — with shrinkage towards the unit vector rather than
+zero. The proposed approximate solution is
+i2
+Xh
+ξ ? = arg min
+`(y | θ) − `˜ζ (y | (θ − ξ)) − µ1 with ζ = 1,
+(18)
+ξ,µ1
+
+ζ ? = arg min
+ζ,µ2
+
+θ∈H
+
+i2
+Xh
+`(y | θ) − `˜ζ (y | (θ − ξ ? )) − µ2 + Λkζ − 1k1
+θ∈H
+
+13
+
+(19)
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+where `(y | θ) is the full log-likelihood, `˜ζ (y | (θ) = log L̃ζ (y | θ) is the weighted surrogate log-likelihood, whilst µ1
+and µ2 are nuisance parameters. Structuring the optimisation as such, (18) can be solved using non-linear least squares,
+and serves to align the surrogate and full likelihood using a translation. Whilst (19) has the form of lasso regression,
+since
+`˜ζ (y | (θ) =
+
+q
+X
+
+ζj log L̃j (y | θ),
+
+j=1
+
+where ζj are the linear coefficients. Shrinkage towards the unit vector can be achieved with a change of variables,
+ζ 0 = ζ − 1, which transforms the regression to the standard form. We find it convenient to automate the choice of Λ
+using cross-validation of the lasso (Friedman et al. 2010).
+The calibration of the surrogate likelihood proceeds prior to (and independently from) Algorithm 2 as it does not require
+a pilot mutation step to be performed. We describe surrogate likelihood calibration in Algorithm 4 along with other
+tuning that does not require a pilot mutation step. In particular, we include tuning the covariance matrix of the MVN
+proposal distribution, which is common in SMC. Algorithm 4 replaces step (d1) in Algorithm 1.
+
+Algorithm 4 Surrogate likelihood calibration and proposal distribution tuning
+i N
+Input: Particle set prior to resampling, {θ it−1 }N
+i=1 ; Weights prior to resampling {W̌t }i=1 ; History (possibly a subset)
+of particles, H; Likelihood values for the history, {`(y | θ)}θ∈H .
+
+(d1) Initial tuning of mutation kernel Kφ
+i N
+(i) Calculate Σ̂t from weighted particles, {θ it−1 }N
+i=1 and {W̌t }i=1 , for MVN proposal
+
+(ii) If Kφ is a DA kernel: Compute (ξ ? , ζ ? ) using (18) and (19).
+Output: Covariance matrix Σ̂t , optimal surrogate likelihood parameters ξ ? , ζ ? .
+
+5.3
+
+Surrogate First Annealing
+
+The final application of a surrogate likelihood for efficient SMC algorithm is to utilise it in the distribution path of
+SMC. It is possible to use the surrogate likelihood for this purpose by annealing through an inexpensive sequence
+of distributions using the surrogate before correcting to the full posterior. Such a distribution path can eliminate low
+probability regions of the parameter space with little computational cost. We propose surrogate first annealing (SFA) in
+which the sequence of distributions the particles travel through are determined by
+pt (θ) = p0 (θ)max{1−γt ,0} p̃(θ | y)λ min{γt ,2−γt } p(θ | y)max{0,γt −1}
+for
+
+0 = γ0 < · · · < γS = 1 < γS+1 < · · · < γT = 2
+
+(20)
+
+and 0 < λ ≤ 1
+where p0 (θ) is the initial distribution, p̃(θ | y) is the posterior with surrogate likelihood, p(θ | y) is the posterior with
+full likelihood, and λ controls the maximum power of the surrogate posterior during the sequence. In practice this
+amounts to two SMC runs (in line with Algorithm 1), where the first anneals from the initial distribution to (a power
+of) the surrogate posterior, and the second SMC algorithm anneals from (a power of) the surrogate posterior to the
+full posterior. Some representative temperatures, γt , and associated distributions along the annealing path are given in
+Table 1.
+14
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+γt
+pt (θ)
+0.0 p0 (θ)
+0.5 p0 (θ)0.5 p̃(θ | y)0.5λ
+1.0 p̃(θ | y)λ
+1.5 p̃(θ | y)0.5λ p(θ | y)0.5
+2.0 p(θ | y)
+Table 1: Representative temperatures and distributions using surrogate first annealing.
+
+As with all SMC and importance sampling algorithms, if the initial distribution does not cover the tails of the target
+distribution adequately then the sampler can perform poorly. As such, care needs to be taken that the surrogate posterior
+is a good initial distribution for the full posterior. Therefore, we recommend choosing λ ≤ 0.5, and λ should decrease
+as the number of observations increases. In general, λ should be chosen as small as possible but sufficiently large to
+eliminate low-probability areas of the parameter space and speed up the SMC algorithm.
+
+6
+
+Simulation study
+
+6.1
+
+Simulation design
+
+To test the efficacy of the proposed adaptive SMC algorithm, we consider a linear regression where we artificially
+control the cost of the likelihood evaluations. In particular, we fit the following normal or student-t regression models
+(yi | β, σ 2 ) ∼ N (Xβ, σ 2 )
+
+(21)
+
+or
+(yi | ν, β, s) ∼ T (ν, Xβ, s)
+
+(22)
+
+for i = 1, 2, . . . , n, where N (µ, σ 2 ) denotes the normal distribution with mean µ and variance σ 2 , and T (ν, µ, s)
+denotes the location-scale student-t distribution with degrees of freedom ν, mean µ (if ν > 1) and scale s. Both models
+have the following priors on β
+βj ∼ N (0, τ 2 ).
+for j = 1, 2, . . . , p. For the normal regression we fix the variance σ 2 = 0.52 , for the t-regression we set ν = 3 and
+s = 1. The prior variance is set to τ 2 = 22 .
+We simulate data for each regression with n = 100, and p = 5 with respect to the data-generating distribution specified
+by (21) or (22). The true parameter vector for the simulation is β = [0, 0.5, −1.5, 1.5, 3]> and the elements of the
+design matrix X are iid normal random variables with unit variance.
+To test delayed-acceptance on these models we set the full likelihood as (21) or (22) above, but with an artificial time
+delay of LF seconds. The computation is not literally delayed, but instead is artificially inflated each time the likelihood
+is evaluated. The surrogate likelihood used is normal with additional bias and scaling on β, that is
+L̃(y | β) = N (y; X(aβ + b1), 12 )
+where a = e0.1 ≈ 1.105 and b = 0.25. The surrogate likelihood is also given an artificial delay, LS , in order to control
+the computational difference between the likelihoods. We express this as the ratio ρ = LF /LS , as the results can be
+interpreted for any time unit.
+Relative to the surrogate likelihood the full likelihoods, the normal and student-t distributions, represent two idealised
+extremes possible to encounter with delayed-acceptance. In the normal case, the surrogate likelihood can be transformed
+to exactly match the full likelihood using the calibration method in Section 5.2, whereas the surrogate likelihood will
+never be able to replicate the heavy tails in the student-t likelihood.
+15
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Tuning = Bootstrap
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+
+4
+●
+●
+
+2
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+●
+●
+●
+
+●
+●
+●
+●
+●
+
+●
+●
+●
+●
+
+●
+●
+●
+●
+
+●
+●
+●
+●
+
+●
+●
+●
+●
+
+●
+
+●
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+●
+●
+
+●
+●
+●
+●
+
+●
+●
+●
+
+●
+●
+
+●
+●
+●
+
+●
+●
+
+●
+●
+
+●
+●
+●
+●
+●
+●
+
+●
+
+●
+
+SMC algorithm
+●
+●
+
+0
+
+●
+●
+
+10
+
+●
+
+●
+
+8
+
+●
+●
+●
+
+●
+
+●
+
+●
+
+●
+
+6
+
+●
+
+●
+
+●
+
+2
+
+●
+●
+●
+●
+●
+●
+●
+
+●
+
+●
+
+●
+
+●
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+●
+●
+
+●
+●
+
+●
+●
+●
+
+●
+●
+●
+
+●
+●
+●
+
+●
+●
+●
+
+●
+●
+●
+
+●
+●
+
+●
+
+●
+
+●
+
+●
+●
+
+●
+●
+
+●
+
+●
+●
+
+●
+
+●
+
+●
+●
+
+4
+
+●
+
+●
+●
+
+●
+●
+●
+
+●
+
+●
+
+●
+
+●
+●
+
+●
+●
+
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+●
+●
+
+●
+●
+
+●
+●
+●
+
+●
+●
+●
+
+●
+●
+●
+
+●
+●
+●
+●
+
+●
+●
+
+●
+●
+
+●
+●
+
+●
+
+●
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+
+●
+●
+●
+
+●
+●
+
+●
+●
+●
+
+●
+●
+
+●
+●
+●
+
+●
+●
+●
+
+Likelihood = Student
+
+Median Relative Efficiency (SE x Time)
+
+●
+
+Tuning = Median
+
+Likelihood = Normal
+
+6
+
+Tuning = Gamma
+
+●
+●
+●
+
+MH
+DA+T
+DA
+SFA+DA+T
+SFA+DA
+SFA
+MH (f−)
+MH (f+)
+
+0
+102
+
+104
+
+106
+
+102
+
+104
+
+106
+
+Likelihood cost ratio (ρ)
+
+102
+
+104
+
+106
+
+Figure 1: Computational efficiency as measured by squared error × computation time (SE × Time) for competing SMC
+algorithms. Median efficiency is plotted relative to the MH-SMC algorithm (constant red line at 1) which used median
+tuning across all simulations. The 10th and 90th quantiles are plotted as error bars for the SFA+DA+T algorithm.
+
+We ran several adaptive SMC algorithms under various combinations of settings. The MH- and SFA-SMC algorithms
+used SMC with a Metropolis-Hastings transition kernel using an adaptive step size, the latter using the surrogate first
+annealing as described in Section 5.3. The DA, DA+T, DA+SFA, and DA+T+SFA algorithms use the delayed-acceptance
+kernel where +T indicates surrogate calibration was used as in Section 5.2, +SFA indicates using surrogate first
+annealing. Each of these algorithms were tested with kernel tuning using the median, gamma, and bootstrap methods
+described in Section 5.1 using the cost function (4) for MH and (12) for DA. We also ran two SMC algorithms akin to
+MH-SMC, but with fixed step size h. The step size for these algorithms, MH (f-) and MH (f+), were chosen by taking
+the average optimal step size from the MH-SMC algorithm and selecting the closest smaller (f-) or larger (f+) step size
+from the set Φ. Note that the performance tables that follow only report the best performing of MH (f-) and MH (f+).
+We tested the above SMC algorithms with the following settings. The number of particles N = 2000, the initial
+distribution p0 is the prior, and the proposal distribution for the mutation step is an adaptive-variance multivariate
+normal random walk, i.e. (2). The ESS threshold to adaptively select the temperature, γt , is S = N/2. Each SMC
+algorithm used stratified sampling with 10 strata to resample the particles.
+We choose the diversification threshold to be the median (pmin = 0.5) of the total ESJD greater than d ≈ 2.34 chosen
+such that P(X > d) = 0.8, where X ∼ χ2 (5), a Chi-square distribution with 5 degrees of freedom. The choice of d
+is motivated by the following idea. Conditional on the current location of the particle, θ s−1 , the kθ ∗ − θ s−1 k2Σ term
+in the ESJD definition (6) has a χ2 (5) distribution (the number of parameters). As such, requiring P(X > d) = 0.8
+ensures that after k mutation cycles with any level of acceptance, the empirical distribution of the ESJD exceeds the
+80% quantile of the distribution assuming all proposals are accepted from one cycle.
+The number of mutation cycles is optimised with respect to the step-scale, h, for the MVN random walk, as described
+in Sections 4 and 5. Possible values for h are chosen from the set Φ = {0.1, 0.25, 0.75, 1.25, 1.75, 2.25, 2.75, 3.25}.
+We continue cycles with the mutations kernel until the median requirement is satisfied empirically by the movement of
+16
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+the particles, or the maximum number of cycles was reached (set at 100). The maximum power of the surrogate first
+annealing procedure was λ = 0.1.
+To calibrate the surrogate likelihood, we use the transformations described in Section 5.2. The intercept to account for
+scaling differences between the log-likelihoods is included in the optimisation, but not used to transform the surrogate
+log-likelihood as it does not affect the MH ratio. Five-fold cross validation was used to select Λ in the lasso procedure.
+The SMC sampler was run with the cost of the full likelihood chosen from LF ∈ {0.1, 1, 10, 100, 1000}, whilst the cost
+of the surrogate log-likelihood is fixed at LS = 0.01. The relative cost is therefore ρ ∈ {101 , 102 , 103 , 104 , 105 , 106 }.
+The simulation was repeated 50 times under each setting, from which we measured the average efficiency of the
+algorithms in two ways. The first efficiency metric was the squared error (SE) of the parameters values multiplied by
+scaled likelihood evaluations, calculated as SLE = EL + ρ−1 EL̃ where EL is the number of full likelihood evaluations,
+and EL̃ is the number of surrogate likelihood evaluations. The second efficiency metric used was squared error
+multiplied by computation time. The median absolute values of the first metric are displayed in Figure 1 alongside
+Tables 2 and 3 which present the median efficiency gains relative to the standard MH-SMC algorithm under each metric.
+The raw computation time gains are reported in Table 4.
+
+6.2
+
+Simulation results
+
+The DA+T+SFA algorithm had the best median efficiency gains among all algorithms, tuning methods, and efficiency
+metrics, with the exception for ρ = 101 on a single occasion, where it was marginally outperformed by DA for the
+student likelihood under the SE × SLE metric (Table 2). DA+T+SFA performed best under median tuning for the
+student-t likelihood and (overall) second to the bootstrap method for the normal likelihood. In the results and tables that
+follow, we focus on the median method since all tuning methods performed similarly under the normal distribution, and
+the median method is simpler to program. Also note that the maximum mutation cycle limit (of 100) was never reached
+for simulations using the median method for the DA+T+SFA simulations.
+Surrogate first annealing with delayed-acceptance and tuning (DA+T+SFA) had efficiency gains ranging from 1.6× to
+7.5× (median SE × SLE, Table 2) and 3.0× to 8.8× (median SE × time, Table 3). The 90th quantile reached 9.1× to
+10.5× for ρ ≥ 102 when measuring efficiency by SE × time. DA+T+SFA also had the best median raw computation
+time improvements, relative to MH-SMC, speeding up the SMC algorithm by 2.9× to 8.8× (see Appendix A.5, Table 4).
+The best result of the fixed MH-SMC algorithms, MH (f-) or MH (f+), is reported in Tables 2–4 as MH (fixed). These
+algorithms clearly performed worse than the adaptive MH-SMC with median relative performance (under all metrics)
+of 0.7× or 0.8×. The represents an improvement of at least 25% for the median tuning method when compared to the
+“best” fixed step-size using MH in SMC (which is not available in practice), adding further evidence that this adaptive
+procedure is useful for speeding up standard SMC (in line with recommendations from Salomone et al. 2018).
+The algorithms using the delayed-acceptance with surrogate likelihood calibration (Section 5.2, DA + T) outperformed
+their counterparts without such calibration, in some cases significantly. The exception to this trend occurs for the
+student-t distribution with the SE × SLE metric when comparing DA and DA+T. In this scenario, they are mostly
+on par except for ρ = 101 . Less tuning was required for the student-t likelihood (see comparison of posteriors in
+Appendix A.5) which may account for this. It is interesting to note that using tuning for the student-t likelihood does
+increase 10th quantile on average for the efficiency measures when ρ ≥ 103 .
+The efficiency and computation time tables show an interesting feature of the proposed DA+T+SFA algorithm, in that
+the efficiency gains cannot be solely attributed to either the DA+T aspect or the SFA aspect of the algorithm. Moreover,
+the efficiency gains for using both DA+T and SFA within the DA+T+SFA algorithm are not additive in its constituent
+parts.
+17
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Table 2: Median (80% interval) multiplicative improvement of efficiency (SE × SLE) relative to MH-SMC (using
+median tuning method) for simulation study.
+Likelihood
+
+Normal
+
+Student
+
+Cost ratio (ρ)
+
+SFA+DA+T
+
+SFA
+
+DA+T
+
+DA
+
+MH (fixed)
+
+101
+
+1.6 (1.5, 1.7)
+
+1.5 (1.4, 1.6)
+
+1.0 (1.0, 1.1)
+
+1.3 (1.2, 1.4)
+
+0.7 (0.6, 0.8)
+
+102
+
+4.2 (3.8, 4.4)
+
+1.8 (1.7, 2.0)
+
+2.2 (2.0, 2.4)
+
+1.5 (1.4, 1.7)
+
+0.7 (0.7, 0.8)
+
+103
+
+4.9 (4.6, 5.2)
+
+1.8 (1.7, 1.9)
+
+2.5 (2.3, 2.7)
+
+1.5 (1.4, 1.7)
+
+0.7 (0.7, 0.8)
+
+104
+
+5.0 (4.6, 5.5)
+
+1.8 (1.7, 2.0)
+
+2.6 (2.3, 2.8)
+
+1.6 (1.4, 1.7)
+
+0.7 (0.7, 0.8)
+
+105
+
+5.1 (4.8, 5.6)
+
+1.9 (1.7, 2.0)
+
+2.6 (2.4, 2.8)
+
+1.6 (1.4, 1.8)
+
+0.7 (0.7, 0.8)
+
+106
+
+5.1 (4.6, 5.5)
+
+1.9 (1.7, 2.0)
+
+2.6 (2.3, 2.9)
+
+1.5 (1.5, 1.7)
+
+0.7 (0.7, 0.8)
+
+101
+
+2.1 (1.8, 2.3)
+
+1.7 (1.5, 1.9)
+
+1.0 (0.9, 1.2)
+
+2.4 (1.8, 3.1)
+
+0.8 (0.7, 0.8)
+
+102
+
+5.6 (4.4, 7.1)
+
+2.1 (1.8, 2.6)
+
+2.8 (2.4, 3.2)
+
+3.2 (2.5, 4.2)
+
+0.8 (0.7, 0.9)
+
+103
+
+6.9 (5.6, 8.4)
+
+2.2 (1.7, 2.6)
+
+3.1 (2.6, 3.7)
+
+3.0 (2.1, 3.7)
+
+0.8 (0.7, 0.8)
+
+104
+
+7.6 (5.6, 8.6)
+
+2.3 (1.8, 2.5)
+
+3.3 (2.7, 4.0)
+
+3.1 (2.1, 4.6)
+
+0.8 (0.7, 0.9)
+
+105
+
+7.1 (5.5, 8.4)
+
+2.2 (1.8, 2.5)
+
+3.3 (2.8, 3.8)
+
+3.3 (2.3, 4.3)
+
+0.8 (0.7, 0.8)
+
+106
+
+7.5 (6.0, 9.0)
+
+2.3 (1.8, 2.7)
+
+3.3 (2.8, 3.9)
+
+3.2 (2.3, 4.0)
+
+0.8 (0.7, 0.9)
+
+Given the lighter tails of the normal distribution, we also investigated algorithm performance, on this model, with the
+maximum annealing parameter of the SFA method set to λ = 0.5 rather than λ = 0.1. Under this regime, overall
+speed-ups were observed to be around 0.5× greater than the result reported thus far for the normal model.
+From the results, it is clear surrogate likelihoods have the potential to speed-up computation time and efficiency in
+SMC. However, there does appear to be a threshold for which the ratio of computation cost between the surrogate and
+full likelihoods must exceed to realise substantial gains. Whilst an ≈ 3× speed-up, as is the case for ρ = 101 , may
+be critical in some cases, it may not justify implementing new methods to improve computation time. Therefore, the
+DA-SMC methods in this paper are likely to be more valuable when the likelihood cost ratio is closer to ρ = 102 (or
+greater) and the speed-up can be expected to be about 5.5× to 10.5× (the range of 80% intervals of the SE × time
+metric).
+
+7
+
+Application with Whittle likelihood
+
+The Whittle likelihood is a computationally efficient likelihood approximation for time series models (Whittle 1953)
+constructed using (discrete) Fourier transforms to the frequency domain. A key component of the Whittle likelihood is
+the periodogram of the series, an estimate of the series’ spectral density. The periodogram is asymptotically unbiased, a
+property inherited by the Whittle likelihood, making it a popular tool in time series modelling. To describe the Whittle
+likelihood in full, we begin with definitions for a Fourier transform of a time series model’s covariance and the discrete
+Fourier transform of the time series data.
+Let {Xt }nt=1 be a zero-mean equally spaced time series with stationary covariance function κ(τ, θ) = E(Xt Xt−τ )
+where θ are parameters of the distribution governing Xt . Transforming both the data and the covariance function to the
+frequency domain enables us to construct the Whittle likelihood with these elements rather than using the time domain
+18
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Table 3: Median (80% interval) multiplicative improvement of efficiency (SE × Time) relative to MH-SMC (using
+median tuning method) for simulation study.
+Likelihood
+
+Normal
+
+Student
+
+Cost ratio (ρ)
+
+SFA+DA+T
+
+SFA
+
+DA+T
+
+DA
+
+MH (fixed)
+
+101
+
+3.0 (2.7, 3.1)
+
+1.5 (1.4, 1.6)
+
+2.4 (2.3, 2.6)
+
+1.3 (1.2, 1.4)
+
+0.7 (0.6, 0.8)
+
+102
+
+5.0 (4.6, 5.4)
+
+1.8 (1.7, 2.0)
+
+2.6 (2.4, 2.8)
+
+1.5 (1.4, 1.7)
+
+0.7 (0.7, 0.8)
+
+103
+
+5.3 (5.0, 5.6)
+
+1.8 (1.7, 1.9)
+
+2.6 (2.4, 2.8)
+
+1.5 (1.5, 1.7)
+
+0.7 (0.7, 0.8)
+
+104
+
+5.3 (4.9, 5.8)
+
+1.9 (1.7, 2.0)
+
+2.7 (2.4, 2.9)
+
+1.6 (1.4, 1.7)
+
+0.7 (0.6, 0.8)
+
+105
+
+5.4 (5.1, 6.0)
+
+1.9 (1.8, 2.0)
+
+2.6 (2.5, 2.8)
+
+1.6 (1.4, 1.8)
+
+0.7 (0.7, 0.8)
+
+106
+
+5.4 (4.9, 5.9)
+
+1.9 (1.8, 2.0)
+
+2.6 (2.4, 2.9)
+
+1.6 (1.5, 1.7)
+
+0.7 (0.7, 0.8)
+
+101
+
+3.6 (3.0, 3.9)
+
+1.7 (1.4, 1.9)
+
+3.2 (2.7, 3.8)
+
+2.4 (1.8, 3.2)
+
+0.8 (0.7, 0.8)
+
+102
+
+7.2 (5.5, 9.1)
+
+2.2 (1.8, 2.7)
+
+3.5 (3.1, 4.1)
+
+3.3 (2.6, 4.4)
+
+0.8 (0.7, 0.9)
+
+103
+
+8.1 (6.3, 9.9)
+
+2.2 (1.7, 2.6)
+
+3.4 (2.7, 4.0)
+
+3.2 (2.2, 3.8)
+
+0.8 (0.7, 0.8)
+
+104
+
+8.8 (6.2, 10.0)
+
+2.3 (1.9, 2.6)
+
+3.5 (2.9, 4.2)
+
+3.3 (2.2, 4.9)
+
+0.8 (0.7, 0.9)
+
+105
+
+8.1 (6.2, 9.7)
+
+2.2 (1.8, 2.6)
+
+3.5 (2.9, 4.0)
+
+3.4 (2.4, 4.6)
+
+0.8 (0.7, 0.8)
+
+106
+
+8.7 (6.8, 10.5)
+
+2.4 (1.8, 2.7)
+
+3.5 (2.9, 4.1)
+
+3.3 (2.5, 4.2)
+
+0.8 (0.7, 0.9)
+
+as inputs. The Fourier transform of the model’s covariance function, or the spectral density fθ (ω), is
+fθ (ω) =
+
+∞
+1 X
+κ(τ, θ) exp(−iωτ )
+2π τ =−∞
+
+where the angular frequency ω ∈ (−π, π]. The discrete Fourier transform (DFT) of the time series data is defined as
+n
+
+1 X
+Xt exp(−iωk τ ),
+J(ωk ) = √
+2π t=1
+
+ωk =
+
+2π(dn/2e + k)
+n
+
+using the Fourier frequencies {ωk }nk=1 .
+The periodogram is an estimate of the spectral density based on the data, and can be calculated using the DFT by
+|J(ωk )|2
+.
+n
+Using the aforementioned definitions, we can define the Whittle log-likelihood (Whittle 1953) as
+
+n 
+X
+I(ωk )
+.
+`whittle (θ) = −
+log fθ (ωk ) +
+fθ (ωk )
+I(ωk ) =
+
+k=1
+
+In practice the summation over the Fourier frequencies, ωk , need only be evaluated over a subset (less than half) of
+values due to symmetry about ωk = 0 and since fθ (0) = 0.
+The periodogram can be calculated in O(n log n) time, and only needs to be calculated once per dataset. After dispersing
+this cost, the cost of each subsequent likelihood evaluation is O(n), compared to the usual likelihood cost for time
+series which is O(n2 ).
+We demonstrate the use of the Whittle likelihood on an example from Salomone et al. (2019) who use the Whittle
+likelihood for subsampling frequency to obtain a computational efficient MCMC algorithm for long time series data.
+19
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Our example differs slightly, in that we would like to demonstrate the efficacy of our method in a pre-asymptotic regime.
+Hence we analyse shorter time series, which can have multimodal posteriors, making them an ideal test for SMC.
+We use an autoregressive fractionally integrated moving average model (ARFIMA) to demonstrate the method on a
+non-trivial model (Granger & Joyeux 1980). ARFIMA models are a generalisation of autoregressive integrated moving
+average model (ARIMA) models using fractional, rather than integer values, of the difference parameter d. For n of
+adequate length, the zero-mean series {Xt }nt=1 is an ARIFMA time series if
+d
+
+φ(L) (1 − L) Xt = θ(L)εt
+where L is the lag operator, εt is zero-mean Gaussian noise with variance σ 2 , and the polynomials φ(z) and θ(z) are
+defined as
+p
+q
+X
+X
+φ(z) = 1 −
+φi z i and θ(z) = 1 +
+θi z i .
+i=1
+
+i=1
+
+These models are fully parameterised by the collection of parameters (φ1 · · · φp ), (θ1 · · · θq ), d, and σ 2 . In order
+for the ARFIMA process to be stationary, the zeros of φ(z) and θ(z) must be outside the complex unit circle, and
+−0.5 < d < 0.5. We impose the stationarity conditions by transforming the polynomial coefficients of φ(z) and θ(z) to
+partial autocorrelations (Barndorff-Nielsen & Schou 1973), which only requires that the magnitude of the (transformed)
+coefficients be less than one for stationarity. Following this transformation, all parameters are mapped to the real line.
+ARFIMA models are useful for their ability to describe long-term dependence in time series, which can not be captured
+by ARIMA models (Granger & Joyeux 1980). The spectral density function of an ARIFMA time series is
+σ 2 |θ(e−iω )|2
+|1 − e−iω |−2d
+2π |φ(e−iω )|2
+as described in Brockwell & Davis (Chapter 7.3.2, 2016). The spectral density is utilised to calculate the Whittle
+approximation for the surrogate likelihood.
+fφ,d,θ (ω) =
+
+To test the proposed SMC algorithm we simulated an ARFIMA(p = 2, d = 0.4, q = 1) time series, of length 8001,
+using parameters φ1 = 0.45, φ2 = 0.1, d = 0.4, θ1 = −0.4, and σ 2 = 1. With n = 5000 particles we fit the
+MH-SMC and DA+T+SFA algorithms, as well as SMC using only the surrogate likelihood (labelled surrogate only).
+The surrogate likelihood was calibrated using the transformation described in Section 5.2 without a shift transformation
+as the surrogate and full likelihoods are well aligned. The maximum power of the surrogate first annealing procedure
+was λ = 0.01 which reflects the high number of observations. The median tuning method was used to select the optimal
+step size, and the mutation step of the SMC algorithm ran until the median empirical total ESJD was greater than 3.
+When calculating the estimate of the covariance matrix, Σ, for using in these algorithms it was necessary to demean
+the particles locations with respect to the mode they occupied. This avoided a close to singular estimate for Σ,
+and better reflected the average local covariance structure about the modes. We estimated the modes with k-means
+clustering (Hartigan & Wong 1979) where the number of clusters was selected using the Duda-Hart test (1973) then
+Calinski-Harabasz criterion (1974) as implemented in the package fpc (Hennig 2020) in R.
+Overall, the results held a 3.9× to 5.8× speed-up across the 10 simulations (80% interval). In real terms, this reduced
+the computation time from about 20.5 hours to 4.5 hours. The full likelihood was evaluated 5.3× to 7.7× more often
+during the standard MH-SMC algorithm, as compared to the DA+T+SFA version. The cost ratio of the full likelihood
+to Whittle likelihood was approximately 102.75 to 103 , indicating that the speeds up were in line with the simulation
+study in Section 6, but slightly less than expected.
+Figure 2 displays the density plots of φ2 from the SMC algorithms over the replicates, whilst the remaining densities
+are displayed in Appendix A.6. These density comparisons demonstrate that using surrogate likelihoods in SMC can
+be done with minimal accuracy lost in the posterior computations, with an appreciable gain in speed. This was a
+challenging model to consider because the multimodality in the full posterior is not well approximated by the surrogate
+posterior. Comparing the top-left facet of Figure 2 to the bottom-right facet illustrates this.
+20
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Surrogate only: γT= 1
+
+Surrogate only: γT= 0.01
+
+DA + T + SFA
+
+MH
+
+10
+
+Density
+
+5
+
+0
+
+10
+
+5
+
+0
+−0.5
+
+0.0
+
+0.5
+
+1.0
+
+ϕ2
+
+−0.5
+
+0.0
+
+0.5
+
+1.0
+
+Figure 2: Posteriors of φ2 from 10 replicates of four SMC algorithms. The SMC algorithms using only the surrogate
+likelihood (approx) are annealed to γT ∈ {0.01, 1}. The latter of which is the initial particle set for the surrogate first
+annealing procedure.
+
+In an additional experiment, where the length of the time series was 10001 (rather than 8001), we observed speed-ups
+of 4.9× to 6.4×. Under this particular simulated dataset, the target posterior did not exhibit multimodality which may
+partially explain the increase. The adaptive SMC methods proposed in this paper are able to perform well under both
+cases, with and without multimodality.
+
+8
+
+Discussion
+
+We have explored several ways of using surrogate likelihoods to improve the efficiency of SMC. In particular, delayedacceptance within the mutation step with calibration using the population of particles, and surrogate first annealing,
+were proposed and used to this end.
+A prevailing assumption of ours has been that a surrogate likelihood is available for the application at hand. In the
+absence of a good candidate it may be convenient to use a variational Bayes approximation as a surrogate posterior
+(see for example Bishop 2006, Ch. 10). In this case the surrogate first annealing method would be similar to Donnet
+& Robin (2017), who start with a variational approximation as their initial distribution. Non-parametric surrogate
+likelihoods could also be considered, such as nearest-neighbour or Gaussian Processes (see for example, Sherlock et al.
+2017, Drovandi et al. 2018).
+21
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+A computational aspect of delayed-acceptance, particularly important in SMC, is its effect on parallel computation. The
+mutation step of SMC can be easily parallelised but delayed-acceptance results in some mutations occurring quickly
+(first stage rejection), whilst others taking considerably longer. Whilst we did not observe any adverse behaviour our
+settings, appropriate scheduling for parallel implementations should be considered.
+The SFA method is sensitive to the choice of surrogate temperature, λ, especially if there is a large mismatch between
+the surrogate and full likelihoods. In this case, if λ is too low, then computational efficiency is lost, but if λ is too high,
+the final posterior can be inaccurate. In the simulation study and ARFIMA example, λ was chosen by inspecting the
+surrogate likelihood and determining a value for λ which retained sufficient density to approximately cover the two
+peaks observed from the full likelihood. In general, more observations would preclude a lower value of λ. Future work
+in determining an appropriate λ automatically would be a useful contribution.
+The theory contributed by this paper proposes a general framework for choosing tuning parameters in SMC, with a
+focus on the typically costly mutation step. The tuning parameter decision is cast as an optimisation problem of cost
+minimisation, subject to a sufficient quality of diversification. The framework connects with and generalises, several
+tuning methods in the SMC literature, allowing them to be used with delayed-acceptance kernels. We have provided
+evidence that this framework is appropriate for improving computational efficiency with both Metropolis-Hastings and
+delayed-acceptance kernels in SMC without burdensome input from the user.
+
+References
+Banterle, M., Grazian, C., Lee, A. & Robert, C. P. (2019), ‘Accelerating Metropolis-Hastings algorithms by delayed
+acceptance’, Foundations of Data Science 1(2), 103–128.
+Barndorff-Nielsen, O. & Schou, G. (1973), ‘On the parametrization of autoregressive models by partial autocorrelations’,
+Journal of Multivariate Analysis 3(4), 408–419.
+Beskos, A., Jasra, A., Kantas, N. & Thiery, A. (2016), ‘On the convergence of adaptive sequential Monte Carlo
+methods’, The Annals of Applied Probability 26(2), 1111–1146.
+Bishop, C. M. (2006), Pattern recognition and machine learning, springer, New York.
+Brockwell, P. J. & Davis, R. A. (2016), Introduction to time series and forecasting, springer, Cham, Switzerland.
+Caliński, T. & Harabasz, J. (1974), ‘A dendrite method for cluster analysis’, Communications in Statistics-theory and
+Methods 3(1), 1–27.
+Chopin, N. (2002), ‘A sequential particle filter method for static models’, Biometrika 89(3), 539–552.
+Christen, J. A. & Fox, C. (2005), ‘Markov chain Monte Carlo using an approximation’, Journal of Computational and
+Graphical statistics 14(4), 795–810.
+Conrad, P. R., Marzouk, Y. M., Pillai, N. S. & Smith, A. (2016), ‘Accelerating asymptotically exact MCMC for computationally intensive models via local approximations’, Journal of the American Statistical Association 111(516), 1591–
+1607.
+Cui, T., Fox, C. & O’sullivan, M. (2011), ‘Bayesian calibration of a large-scale geothermal reservoir model by a new
+adaptive delayed acceptance Metropolis Hastings algorithm’, Water Resources Research 47(10).
+Del Moral, P., Doucet, A. & Jasra, A. (2006), ‘Sequential Monte Carlo samplers’, Journal of the Royal Statistical
+Society: Series B (Statistical Methodology) 68(3), 411–436.
+Donnet, S. & Robin, S. (2017), ‘Using deterministic approximations to accelerate SMC for posterior sampling’, arXiv
+preprint arXiv:1707.07971 .
+Drovandi, C. C., Moores, M. T. & Boys, R. J. (2018), ‘Accelerating pseudo-marginal MCMC using Gaussian processes’,
+Computational Statistics & Data Analysis 118, 1–17.
+22
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Drovandi, C. C. & Pettitt, A. N. (2011), ‘Likelihood-free Bayesian estimation of multivariate quantile distributions’,
+Computational Statistics & Data Analysis 55(9), 2541–2556.
+Duda, R. O. & Hart, P. E. (1973), Pattern classification and scene analysis, Vol. 3, Wiley, New York.
+Elf, J. & Ehrenberg, M. (2003), ‘Fast evaluation of fluctuations in biochemical networks with the linear noise approximation’, Genome Research 13(11), 2475–2484.
+Everitt, R. G. & Rowińska, P. A. (2017), ‘Delayed acceptance ABC-SMC’, arXiv preprint arXiv:1708.02230 .
+Fearnhead, P., Taylor, B. M. et al. (2013), ‘An adaptive sequential Monte Carlo sampler’, Bayesian Analysis 8(2), 411–
+438.
+Fox, C. & Nicholls, G. (1997), Sampling conductivity images via MCMC, in K. Mardia, C. Gill & R. Aykroyd, eds,
+‘The art and science of Bayesian image analysis’, Proceedings of the Leeds Annual Statistical Research Workshop
+(LASR), Leeds, pp. 91–100.
+Friedman, J., Hastie, T. & Tibshirani, R. (2010), ‘Regularization paths for generalized linear models via coordinate
+descent’, Journal of Statistical Software 33(1), 1.
+Gilks, W. R. & Berzuini, C. (2001), ‘Following a moving target–Monte Carlo inference for dynamic Bayesian models’,
+Journal of the Royal Statistical Society: Series B (Statistical Methodology) 63(1), 127–146.
+Golightly, A., Henderson, D. A. & Sherlock, C. (2015), ‘Delayed acceptance particle MCMC for exact inference in
+stochastic kinetic models’, Statistics and Computing 25(5), 1039–1055.
+Granger, C. W. & Joyeux, R. (1980), ‘An introduction to long-memory time series models and fractional differencing’,
+Journal of Time Series Analysis 1(1), 15–29.
+Hartigan, J. A. & Wong, M. A. (1979), ‘Algorithm AS 136: A k-means clustering algorithm’, Journal of the Royal
+Statistical Society. Series C (Applied Statistics) 28(1), 100–108.
+Hastings, W. (1970), ‘Monte carlo sampling methods using Markov chains and their applications’, Biometrika 57(1), 97–
+109.
+Hennig, C. (2020), fpc: Flexible Procedures for Clustering. R package version 2.2-7.
+URL: https://CRAN.R-project.org/package=fpc
+Jasra, A., Stephens, D. A., Doucet, A. & Tsagaris, T. (2011), ‘Inference for Lévy-driven stochastic volatility models via
+adaptive sequential Monte Carlo’, Scandinavian Journal of Statistics 38(1), 1–22.
+Kitagawa, G. (1996), ‘Monte Carlo filter and smoother for non-Gaussian nonlinear state space models’, Journal of
+Computational and Graphical Statistics 5(1), 1–25.
+Liu, J. S. & Chen, R. (1998), ‘Sequential Monte Carlo methods for dynamic systems’, Journal of the American
+Statistical Association 93(443), 1032–1044.
+Merkle, M. (2010), ‘Jensen’s inequality for multivariate medians’, Journal of Mathematical Analysis and Applications
+370(1), 258–269.
+Metropolis, N., Rosenbluth, A. W., Rosenbluth, M. N., Teller, A. H. & Teller, E. (1953), ‘Equation of state calculations
+by fast computing machines’, The Journal of Chemical Physics 21(6), 1087–1092.
+Pasarica, C. & Gelman, A. (2010), ‘Adaptively scaling the Metropolis algorithm using expected squared jumped
+distance’, Statistica Sinica 20(1), 343–364.
+Payne, R. D. & Mallick, B. K. (2018), ‘Two-stage Metropolis-Hastings for tall data’, Journal of Classification
+35(1), 29–51.
+Prangle, D. (2016), ‘Lazy ABC’, Statistics and Computing 26(1-2), 171–185.
+Quiroz, M., Tran, M.-N., Villani, M. & Kohn, R. (2018), ‘Speeding up MCMC by delayed acceptance and data
+subsampling’, Journal of Computational and Graphical Statistics 27(1), 12–22.
+23
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Salomone, R., Quiroz, M., Kohn, R., Villani, M. & Tran, M.-N. (2019), ‘Spectral subsampling MCMC for stationary
+time series’, arXiv preprint arXiv:1910.13627 .
+Salomone, R., South, L. F., Drovandi, C. C. & Kroese, D. P. (2018), ‘Unbiased and consistent nested sampling via
+sequential Monte Carlo’, arXiv preprint arXiv:1805.03924 .
+Sherlock, C., Golightly, A. & Henderson, D. A. (2017), ‘Adaptive, delayed-acceptance MCMC for targets with
+expensive likelihoods’, Journal of Computational and Graphical Statistics 26(2), 434–444.
+Sherlock, C., Thiery, A. & Golightly, A. (2015), ‘Efficiency of delayed-acceptance random walk Metropolis algorithms’,
+arXiv preprint arXiv:1506.08155 .
+Solonen, A., Ollinaho, P., Laine, M., Haario, H., Tamminen, J., Järvinen, H. et al. (2012), ‘Efficient MCMC for climate
+model parameter estimation: Parallel adaptive chains and early rejection’, Bayesian Analysis 7(3), 715–736.
+South, L. F., Pettitt, A. N. & Drovandi, C. C. (2019), ‘Sequential Monte Carlo samplers with independent Markov chain
+Monte Carlo proposals’, Bayesian Analysis 14(3), 753–776.
+URL: https://doi.org/10.1214/18-BA1129
+Stathopoulos, V. & Girolami, M. A. (2013), ‘Markov chain Monte Carlo inference for Markov jump processes via
+the linear noise approximation’, Philosophical Transactions of the Royal Society A: Mathematical, Physical and
+Engineering Sciences 371(1984), 20110541.
+Tibshirani, R. (1996), ‘Regression shrinkage and selection via the lasso’, Journal of the Royal Statistical Society: Series
+B (Methodological) 58(1), 267–288.
+Whittle, P. (1953), ‘Estimation and information in stationary time series’, Arkiv för Matematik 2(5), 423–434.
+Wiqvist, S., Picchini, U., Forman, J. L., Lindorff-Larsen, K. & Boomsma, W. (2018), ‘Accelerating delayed-acceptance
+Markov chain Monte Carlo algorithms’, arXiv preprint arXiv:1806.05982 .
+
+A
+
+Appendix
+
+A.1
+
+One-move diversification
+
+An alternative to ESJD diversification can be found in a simple method from South et al. (2019) for choosing the
+number of MCMC runs — the basis of which is from Drovandi & Pettitt (2011). In this regime the number of cycles, k,
+is chosen so that each particle moves at least once in k iterations. A move occurs when a proposal is accepted using
+an MH kernel. We will refer to this criterion as one-move diversification. For a fixed scaling parameter h, one-move
+diversification uses the MH acceptance rates to determine the average number of MCMC cycles required for at least
+one proposal per particle to be accepted. More generally, one could require a higher minimum number of moves, but
+for simplicity we just consider the case of at least one move.
+This section will consider a single mutation step of the SMC algorithm, consisting of multiple cycles of the MCMC
+kernel, indexed by s ∈ {1, 2, . . . , k}. Assuming the probability of moving (or acceptance, α(1) ) is equal across cycles,
+the average probability (across the tempered posterior distribution) that at least one is accepted in a sequence of k
+cycles, α(k) , is
+
+k
+α(k) = 1 − 1 − α(1)
+(23)
+for k ∈ {1, 2, . . .}. A pilot mutation step can be used to estimate the average acceptance rate across the particles in a
+single step, α
+b(1) . We can then find k such that α(k) ≥ pmin for some threshold 0 < pmin < 1. The formula to choose
+the total number of iterations, k, is
+&
+'
+log(1 − pmin )
+
+k=
+(24)
+log 1 − α
+b(1)
+24
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+where α
+b(1) is the estimated acceptance rate from the pilot run of the MH kernel.
+To frame this in the context of optimising computation time, note that the underlying criterion is to ensure a sufficient
+number of mutation steps are taken so that the probability of at least one move is greater than pmin for a given particle.
+If we denote a move by kθ s − θ s−1 k0 , where k · k0 is the zero “norm”, the corresponding diversification criterion can
+be expressed with
+!
+k
+X
+D(k, φ) = P
+kθ s − θ s−1 k0 ≥ 1
+and d = pmin
+(25)
+s=1
+
+where the probability is taken with respect to the acceptance rates of the Metropolis-Hastings steps. Of course, this
+expression for D(k, φ) is a more general version of (23) and coincides if we assume the probability of acceptance is
+equal across particle locations and MCMC iterations, s. We emphasise the norm notation to draw a comparison to the
+jumping distance diversification in Section 4.1. That is, we can write P (k, φ) in (8) as
+" k
+#
+!
+X
+2
+P (k, φ) = P E
+kθ s − θ s−1 kΣ ≥ d
+s=1
+
+where the expectation is with respect to the random acceptance over k cycles of the MH kernel. Written in this way,
+P (k, φ) elicits an interesting comparison to (25); it is a change of “norm” when moving between one-move and jumping
+distance diversification.
+Now we wish to use one-move criterion to select the tuning parameters. If we use different proposal kernel tuning
+parameters for particular subsets of particles, the acceptance rate will be a function of those parameters, so we write
+α(k) as α(k) (φ). The optimisation stated in (3) can be simplified as stated in Proposition 3.
+Proposition 3 Assume the cost function is C(k, φ) = k × LF , approximating the cost of a standard MetropolisHastings step, and D(k, φ) = α(k) (φ). The latter also corresponds to (25) assuming a uniform acceptance rate across
+the support of θ. Then the general problem in (3) is equivalent to
+arg min
+φ∈Φ
+
+log(1 − pmin )
+
+log 1 − α(1) (φ)
+
+(26)
+
+where the general diversification threshold, d, has been replaced by the probability pmin .
+Proposition 3 is the solution to choosing the best tuning parameters with the one-move criterion and MH-cost. It closely
+connects to the original decision for k without tuning parameters (24). A proof of Proposition 3 is in Appendix A.4.
+In general, we expect the tuning criterion in Proposition 3 to perform poorly. This can be demonstrated by a simple, but
+highly applicable, example. If the tuning parameter is the step size for an MH mutation, i.e. φ = [h], then we would
+expect the acceptance probability, α(1) (φ), to be monotone decreasing in h. Hence the minimisation in (26) will prefer
+the minimum step size possible, which will ensure at least one move with the minimal computation cost. In other words,
+the diversification criterion in (25) is only concerned with the probability of at least one move, not the quality of this
+move.
+Due to the aforementioned shortcoming, a diversification criterion that also measures the quality of the mutation is
+desirable. For this reason, we focus on the ESJD as a criterion in the main text.
+A.2
+
+Proof of Proposition 1
+
+nP
+o
+k
+Let Dm = {(k, φ) ∈ Z+ × Φ : D(k, φ) ≥ d} with D(k, φ) = median
+s=1 Js (φ) . Using the multivariate Jensen
+inequality for medians in Merkle (2010, Theorem 5.2) we have that
+( k
+)
+k
+X
+X
+median {Js (φ)} ≤ median
+Js (φ)
+s=1
+
+s=1
+
+25
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+and assuming the jumping distances are iid, for a given φ, we further reduce this to
+( k
+)
+X
+k × median {J1 (φ)} ≤ median
+Js (φ) .
+s=1
+
+We can define the set D̃m as
+n
+o
+D̃m = (k, φ) ∈ Z+ × Φ : D̃(k, φ) ≥ d
+D̃(k, φ) = k × median {J1 (φ)}
+then we see from (27) that D̃m ⊆ Dm .
+A.3
+
+Proof of Proposition 2
+
+Under the MH cost function, C(k, φ) = k × LF , and approximate ESJD diversification criterion,
+n
+o
+D̃m = (k, φ) ∈ Z+ × Φ : D̃(k, φ) ≥ d
+where D̃(k, φ) = k × median {J1 (φ)} ,
+the inequality for the diversification criterion can be rearranged into
+k≥
+
+d
+.
+median {J1 (φ)}
+
+Under this restriction, note that
+d
+.
+median {J1 (φ)}
+so under these conditions, the general problem in (3) is equivalent to
+C(k, φ) ≥ LF ×
+
+−1
+
+arg min (median {J1 (φ)})
+
+≡ arg max median {J1 (φ)} .
+
+φ∈Φ
+
+A.4
+
+φ∈Φ
+
+Proof of Proposition 3
+
+Under the MH cost function, C(k, φ) = k × LF , and one-move diversification criterion,
+n
+o
+D = (k, φ) ∈ Z+ × Φ : α(k) (φ) ≥ pmin
+where α(k) (φ) = 1 − (1 − α(1) (φ))k ,
+the inequality for the diversification criterion can be rearranged into
+k≥
+
+log(1 − pmin )
+.
+log(1 − α(1) (φ))
+
+Under this restriction, note that
+log(1 − pmin )
+.
+log(1 − α(1) (φ))
+so under these conditions, the general problem in (3) is equivalent to
+C(k, φ) ≥ LF ×
+
+arg min
+φ∈Φ
+
+log(1 − pmin )
+.
+log(1 − α(1) (φ))
+
+26
+
+(27)
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+A.5
+
+Additional figures and tables from simulation
+
+Table 4: Median (80% interval) multiplicative improvement of computation time relative to MH-SMC (using median
+tuning method) for simulation study.
+Likelihood
+
+Normal
+
+Student
+
+Cost ratio (ρ)
+
+SFA+DA+T
+
+SFA
+
+DA+T
+
+DA
+
+MH (fixed)
+
+101
+
+2.9 (2.8, 3.0)
+
+1.5 (1.5, 1.6)
+
+2.4 (2.4, 2.6)
+
+1.3 (1.3, 1.4)
+
+0.7 (0.7, 0.8)
+
+102
+
+5.0 (4.8, 5.2)
+
+1.8 (1.8, 1.8)
+
+2.6 (2.5, 2.7)
+
+1.5 (1.5, 1.6)
+
+0.7 (0.7, 0.7)
+
+103
+
+5.3 (5.1, 5.6)
+
+1.9 (1.9, 2.0)
+
+2.6 (2.5, 2.8)
+
+1.6 (1.5, 1.6)
+
+0.7 (0.7, 0.8)
+
+104
+
+5.4 (5.1, 5.7)
+
+1.9 (1.9, 1.9)
+
+2.6 (2.5, 2.8)
+
+1.6 (1.5, 1.6)
+
+0.7 (0.7, 0.7)
+
+105
+
+5.4 (5.1, 5.6)
+
+1.9 (1.9, 1.9)
+
+2.6 (2.5, 2.7)
+
+1.6 (1.5, 1.6)
+
+0.7 (0.7, 0.7)
+
+106
+
+5.5 (5.2, 6.0)
+
+1.9 (1.9, 2.0)
+
+2.6 (2.5, 2.8)
+
+1.6 (1.5, 1.7)
+
+0.7 (0.7, 0.8)
+
+101
+
+3.5 (3.2, 3.9)
+
+1.7 (1.5, 1.9)
+
+3.2 (3.0, 3.7)
+
+2.5 (2.1, 2.8)
+
+0.8 (0.7, 0.8)
+
+102
+
+7.5 (5.7, 8.5)
+
+2.2 (1.8, 2.5)
+
+3.5 (3.1, 4.0)
+
+3.3 (2.7, 3.9)
+
+0.8 (0.7, 0.8)
+
+103
+
+8.2 (6.4, 9.7)
+
+2.2 (1.8, 2.6)
+
+3.5 (3.0, 3.9)
+
+3.4 (2.7, 4.0)
+
+0.8 (0.7, 0.8)
+
+104
+
+8.6 (6.6, 9.7)
+
+2.3 (1.8, 2.6)
+
+3.6 (3.2, 4.0)
+
+3.5 (2.6, 4.4)
+
+0.8 (0.7, 0.8)
+
+105
+
+8.1 (6.4, 9.4)
+
+2.2 (1.8, 2.6)
+
+3.5 (3.1, 3.8)
+
+3.4 (2.7, 4.2)
+
+0.7 (0.7, 0.8)
+
+106
+
+8.8 (7.3, 9.8)
+
+2.3 (1.9, 2.6)
+
+3.6 (3.2, 4.0)
+
+3.6 (2.8, 4.0)
+
+0.8 (0.7, 0.8)
+
+27
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+ρ = 101
+
+ρ = 102
+
+ρ = 103
+
+ρ = 105
+
+ρ = 104
+
+ρ = 106
+
+Posterior density
+
+β1
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+β2
+
+MH
+
+SFA+DA+T
+
+Approx
+
+Figure 3: Example of posterior β densities from three SMC algorithms (example 1).
+
+28
+
+Likelihood = Normal Likelihood = Student Likelihood = Student
+
+β2
+
+SMC algorithm
+
+Likelihood = Normal
+
+β1
+
+Value
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+ρ = 101
+
+ρ = 102
+
+ρ = 103
+
+ρ = 105
+
+ρ = 104
+
+ρ = 106
+
+Posterior density
+
+β1
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+β2
+
+MH
+
+SFA+DA+T
+
+Approx
+
+Figure 4: Example of posterior β densities from three SMC algorithms (example 2).
+
+29
+
+Likelihood = Normal Likelihood = Student Likelihood = Student
+
+β2
+
+SMC algorithm
+
+Likelihood = Normal
+
+β1
+
+Value
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+ρ = 101
+
+ρ = 102
+
+ρ = 103
+
+ρ = 105
+
+ρ = 104
+
+ρ = 106
+
+Posterior density
+
+β1
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+2
+
+1
+
+0
+
+−1
+
+β2
+
+MH
+
+SFA+DA+T
+
+Approx
+
+Figure 5: Example of posterior β densities from three SMC algorithms (example 3).
+
+30
+
+Likelihood = Normal Likelihood = Student Likelihood = Student
+
+β2
+
+SMC algorithm
+
+Likelihood = Normal
+
+β1
+
+Value
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+ρ = 101
+
+ρ = 102
+
+ρ = 103
+
+ρ = 105
+
+ρ = 104
+
+ρ = 106
+
+Posterior density
+
+β1
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+1
+
+0
+
+−1
+
+β2
+
+MH
+
+SFA+DA+T
+
+Approx
+
+Figure 6: Example of posterior β densities from three SMC algorithms (example 4).
+
+31
+
+Likelihood = Normal Likelihood = Student Likelihood = Student
+
+β2
+
+SMC algorithm
+
+Likelihood = Normal
+
+β1
+
+Value
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+A.6
+
+Additional figures from ARFIMA model example
+Surrogate only: γT= 1
+
+Surrogate only: γT= 0.01
+
+DA + T + SFA
+
+MH
+
+10.0
+7.5
+5.0
+
+Density
+
+2.5
+0.0
+
+10.0
+7.5
+5.0
+2.5
+0.0
+−0.5
+
+0.0
+
+0.5
+
+1.0
+
+1.5
+
+−0.5
+
+ϕ1
+
+0.0
+
+0.5
+
+1.0
+
+1.5
+
+Figure 7: Posteriors of φ1 from 10 replicates of the four SMC algorithms. The SMC algorithms using only the surrogate
+likelihood (approx) are annealed to γT ∈ {0.01, 1} and γT = 0.01. The latter of which is the initial particle set for the
+surrogate first annealing procedure.
+
+32
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Surrogate only: γT= 1
+
+Surrogate only: γT= 0.01
+
+DA + T + SFA
+
+MH
+
+9
+6
+
+Density
+
+3
+0
+
+9
+6
+3
+0
+−1.0
+
+−0.5
+
+0.0
+
+0.5
+
+1.0 −1.0
+
+θ1
+
+−0.5
+
+0.0
+
+0.5
+
+1.0
+
+Figure 8: Posteriors of θ1 from 10 replicates of the four SMC algorithms. The SMC algorithms using only the surrogate
+likelihood (approx) are annealed to γT ∈ {0.01, 1} and γT = 0.01. The latter of which is the initial particle set for the
+surrogate first annealing procedure.
+
+33
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Surrogate only: γT= 1
+
+Surrogate only: γT= 0.01
+
+DA + T + SFA
+
+MH
+
+15
+
+10
+
+Density
+
+5
+
+0
+
+15
+
+10
+
+5
+
+0
+−0.50
+
+−0.25
+
+0.00
+
+0.25
+
+0.50 −0.50
+
+−0.25
+
+0.00
+
+0.25
+
+0.50
+
+d (fractional)
+Figure 9: Posteriors of d from 10 replicates of the four SMC algorithms. The SMC algorithms using only the surrogate
+likelihood (approx) are annealed to γT ∈ {0.01, 1} and γT = 0.01. The latter of which is the initial particle set for the
+surrogate first annealing procedure.
+
+34
+
+ACCELERATING SEQUENTIAL M ONTE C ARLO WITH SURROGATE LIKELIHOODS
+
+Surrogate only: γT= 1
+
+Surrogate only: γT= 0.01
+
+DA + T + SFA
+
+MH
+
+30
+
+20
+
+Density
+
+10
+
+0
+
+30
+
+20
+
+10
+
+0
+0.5
+
+1.0
+
+1.5
+
+2.0
+
+σ
+
+0.5
+
+1.0
+
+1.5
+
+2.0
+
+2
+
+Figure 10: Posteriors of σ 2 from 10 replicates of the four SMC algorithms. The SMC algorithms using only the
+surrogate likelihood (approx) are annealed to γT ∈ {0.01, 1} and γT = 0.01. The latter of which is the initial particle
+set for the surrogate first annealing procedure.
+
+35
+
+

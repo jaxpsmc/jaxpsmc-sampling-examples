@@ -1,0 +1,76 @@
+[experiment]
+device = "cpu"
+timing = "warm"
+results_dir = "results/gaussian"
+prompt = "prompt.md"
+literature = ["literature/project_spec.md", "literature/bon_et_al.txt"]
+target_seed = 2
+reference_seed = 2046
+sampler_seeds = [7, 17, 27, 37, 47, 57, 67, 77, 87, 97]
+
+[agents]
+planner = "chatgpt"
+coder = "chatgpt"
+reviewer = "chatgpt"
+
+[search]
+max_candidates = 4
+children_per_parent = 2
+max_review_repairs = 2
+
+[evaluation]
+alpha = 0.05
+min_pairs = 10
+min_completion_rate = 1.0
+min_speedup = 1.15
+
+# The existing mathematical evaluator uses absolute_limit for each quality test.
+[quality.mean_error]
+absolute_limit = 0.10
+max_degradation = 0.0
+[quality.second_moment_error]
+absolute_limit = 0.10
+max_degradation = 0.0
+[quality.mode_mass_error]
+absolute_limit = 4.0
+max_degradation = 0.0
+[quality.sliced_w2]
+absolute_limit = 0.18
+max_degradation = 0.0
+
+[gaussian]
+n_dims = 5
+nr_of_components = 2
+nr_of_samples = 10000
+weights_of_components = [0.5, 0.5]
+width_mean = 10.0
+width_cov = 1.0
+prior_low = -30.0
+prior_high = 30.0
+
+[sampler]
+n_effective = 500
+n_active = 250
+n_prior = 5000
+n_total = 5000
+n_steps = 20
+n_max_steps = 100
+keep_max = 15000
+sampling_mode = "truncated_persistent"
+metric = "ess"
+resample = "mult"
+transform = "probit"
+stratification = "off"
+flow = "off"
+flow_diagnostics = true
+proposal_scale = 0.0
+trim_ess = 0.99
+bins = 1000
+bisect_steps = 1000
+delayed_acceptance = true
+da_c_const = 0.01
+da_d_const = 2.0
+kernel = "pcn"
+dili_autodiff_gnh = true
+dynamic = true
+preconditioned = true
