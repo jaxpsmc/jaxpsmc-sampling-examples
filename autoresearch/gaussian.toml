@@ -3,7 +3,14 @@ device = "cpu"
 timing = "warm"
 results_dir = "results/gaussian"
 prompt = "prompt.md"
-literature = ["literature/project_spec.md", "literature/bon_et_al.txt"]
+literature = [
+"literature/1705.11140v2.pdf", 
+"literature/1805.09406v3.pdf",
+"literature/2102.07501v2.pdf", 
+"literature/2201.13117v3.pdf", 
+"literature/2312.12616v3.pdf", 
+"literature/2610.12094v3.pdf", 
+]
 target_seed = 2
 reference_seed = 2046
 sampler_seeds = [7, 17, 27, 37, 47, 57, 67, 77, 87, 97]
@@ -14,7 +21,7 @@ coder = "chatgpt"
 reviewer = "chatgpt"
 
 [search]
-max_candidates = 4
+max_candidates = 2
 children_per_parent = 2
 max_review_repairs = 2
 
