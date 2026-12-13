@@ -1,5 +1,5 @@
 """
-Diagnostics for NUMnumerical_experiments.py. This file contains only code rlated to diagnostic.
+Diagnostics for gaussian_experiment.py. This file contains only code rlated to diagnostic.
 The class expects the experiment runner to provide attributes such as self.params, 
 self.true_samples, self.samples, and self.out so that the diagnostics can be calculated
 """
