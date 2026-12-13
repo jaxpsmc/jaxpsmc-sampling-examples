@@ -1,0 +1,37 @@
+{'experiment_type': 'banana', 'n_dims': 10, 'nr_of_components': 3, 'nr_of_samples': 10000, 'outdir': 'C:\\Users\\oleks\\jaxpsmc-sampling-examples\\banana_experiment\\results\\results_1', 'flow_diagnostics': True, 'delayed_acceptance': False, 'prior_low': -10.0, 'prior_high': 10.0, 'n_effective': 500, 'n_active': 250, 'n_prior': 5000, 'n_total': 5000, 'pc_n_steps': 20, 'pc_n_max_steps': 100, 'keep_max': 15000, 'sampling_mode': 'truncated_persistent', 'random_state': 0, 'precondition': True, 'dynamic': True, 'metric': 'ess', 'resample': 'mult', 'stratification': 'off', 'transform': 'probit', 'flow': 'off', 'nfm_channels': None, 'nfm_blocks': None, 'nfm_layers': None, 'da_c_const': 0.01, 'da_d_const': 2.0, 'kernel': 'pcn', 'li_rank': 8, 'li_lis_scale': 1.0, 'li_cs_scale': 1.0, 'li_var_floor': 1e-08, 'li_complement_var': 1.0, 'dili_rank': 4, 'dili_n_lis_particles': 8, 'dili_lis_scale': 1.0, 'dili_cs_scale': 1.0, 'dili_gnh_floor': 1e-10, 'dili_cov_floor': 1e-08, 'dili_complement_var': 1.0, 'dili_autodiff_gnh': True, 'proposal_scale': 0.0, 'trim_ess': 0.99, 'bins': 1000, 'bisect_steps': 1000}
+logZ -30.054938850022012 logZerr nan
+Reference 10000 draws
+mean
+[ 1.01279308  2.94876867  2.61618683  0.76299164 -0.66220812 -2.31455417
+ -3.66720246 -2.21367672 -2.97748018 -0.30655287]
+variance
+[ 8.10478603 16.92069397  9.61623613 13.14260866 14.68984056  5.17562811
+ 16.055358   21.88372622 30.82541585 16.63091094]
+std
+[2.84689059 4.11347711 3.10100567 3.6252736  3.83273278 2.27500068
+ 4.00691377 4.67800451 5.55206411 4.07810139]
+jaxpsmc 10000 draws
+mean
+[ 1.28575185  1.47309695  3.20922862  1.49881765 -1.50864957 -2.87990581
+ -1.94319502 -3.83278007 -0.9213815  -0.88302001]
+variance
+[ 7.9586303  15.7367677  10.61750008 12.4513299  14.26522558  4.40061785
+ 16.40696899 18.91962604 33.5806664  14.76210818]
+std
+[2.82110445 3.9669595  3.25845056 3.5286442  3.77693336 2.09776497
+ 4.05055169 4.34966965 5.79488278 3.8421489 ]
+Mode masses by largest exact component density
+reference
+[0.3369 0.3356 0.3275]
+jaxpsmc
+[0.2501 0.2543 0.4956]
+absolute error
+[0.0868 0.0813 0.1681]
+L1 0.33619999999999994 mean absolute error 0.11206666666666665 max absolute error 0.16809999999999997
+Diagonal Gaussian KL (jaxpsmc || reference) 0.4156493160388157
+RBF bandwidth and off-diagonal MMD squared
+8.201791152921636 0.03768415937985681
+16.403582305843273 0.030299098926432455
+32.807164611686545 0.011442823280904735
+65.61432922337309 0.003198740715757653
+Sliced W2 (128 projections) 1.7190088746257874 squared 2.9549915110422162

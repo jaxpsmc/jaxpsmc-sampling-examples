@@ -1,0 +1,15 @@
+flow=off  kernel=pcn  mode=truncated_persistent  seed=0  dtype=float64
+completed mutation stages=44  DA=False  posterior resample status=0
+last mutation beta=1  final importance target beta=1
+retained weight ESS=5106.97  maximum retained weight=0.000227006  returned rows=10000
+accepted/attempted=239616/1015750  full likelihood rows=1015750  surrogate rows=0  accepted squared jump in scaled u per full likelihood row=0.0579947
+supported proposals audited=32504  nonfinite residuals=0  nonfinite proposal coordinates=0
+ratio_max=1.7053e-13  stage=27  beta=0.83984
+inverse_roundtrip_max=0  stage=1  beta=0.0016785
+inverse_logdet_max=0  stage=1  beta=0.0016785
+Dominant-component changes between mutation endpoints: entries=[252, 240, 244]  exits=[294, 207, 235]
+largest observed component-mass change  stage=1  beta=0.0016785  mutate  component 2=0.396 -> 0.304
+Final observable means in order: untrimmed / retained / all resampled / returned
+  component 0  [0.25423, 0.25412, 0.2512 , 0.2501 ]  reference mean=0.3369
+  component 1  [0.25087, 0.25062, 0.25403, 0.2543 ]  reference mean=0.3356
+  component 2  [0.4949 , 0.49526, 0.49477, 0.4956 ]  reference mean=0.3275

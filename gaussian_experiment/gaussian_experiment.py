@@ -11,9 +11,9 @@ import numpy as np
 import jax
 import jax.numpy as jnp
 # my helpers
-from NUMlikelihood import *
-from NUMgaussian_mixture import *
-from NUMdiagnostics import Diagnostics
+from gaussian_likelihood import *
+from gaussian_mixture import *
+from gaussian_diagnostics import Diagnostics
 # jaxpsmc
 from jaxpsmc import (
     Prior,
@@ -417,7 +417,7 @@ EXAMPLE_ARGS = [
     # where to save
 
     "--experiment-type", "gaussian",
-    "--outdir", "C:/Users/oleks/jaxpsmc-sampling-examples/numerical_experiments/gaussian_10",
+    "--outdir", "C:/Users/oleks/jaxpsmc-sampling-examples/gaussian_experiment/gaussian_10",
 
     # parameters of the experiments
     "--n-dims", "5",
