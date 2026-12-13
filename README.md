@@ -1,5 +1,19 @@
 # Examples
 
-1. **Numerical experiments:** this example constructs synthetic Gaussian-mixture targets with user-controlled dimension, number of mixture components, component means, component covariances, and mixture weights. The target likelihood is known exactly and can be evaluated directly, which makes the example suitable for checking whether the sampler behaves correctly on multimodal continuous distributions with nontrivial geometry.
+## Numerical experiments
 
-2. **Gravitational-wave validation:** this example uses LIGO detector data for the GW150914 event and sets up an inference problem with a frequency-domain waveform model, detector PSD estimation, physically structured priors, and deterministic transforms from physical parameters to an unconstrained sampling space.
+1. **Numerical experiments:** example evaluates ``jaxpsmc`` on multivariate Gaussian-mixture likelihoods with configurable dimensionality, number of components, mixture weights and covariance structure. Under a uniform prior on a bounded domain, posterior is proportional to Gaussian mixture restricted to that domain. Posterior accuracy is assessed through marginal moments, mode-mass recovery, maximum mean discrepancy and sliced Wasserstein distance against reference samples drawn directly from unrestricted mixture.
+
+2. **Gravitational-wave validation:** example performs Bayesian parameter estimation for the binary black hole merger GW150914 using strain data from the LIGO detector. The likelihood assumes stationary Gaussian detector noise and is constructed from noise-weighted inner products between the observed strain and the IMRPhenomPv2 waveform. Sampling is performed in unconstrained coordinates, with the corresponding Jacobian correction incorporated into the transformed prior density. Posterior samples are mapped back to physical coordinates and compared with reference posterior samples obtained from ``Jim`` sampler.
+
+3. **Autoresearch** [Autoresearch](autoresearch/) tests whether a methodological change to the `jaxpsmc` sampler reduces runtime while keeping posterior errors within specified limits. The baseline is the basic `jaxpsmc`. Each group of candidates starts from the same parent revision and the same record of previous results. A planner proposes a change, a coder implements it in a separate Git worktree, and a reviewer checks the implementation before evaluation.
+
+The evaluator pairs completed runs by seed. It measures wall time for sampler construction and synchronized JAX sampling, excluding warm-up and diagnostics. It checks posterior accuracy against a baseline sample using:
+
+- Standardized root mean squared errors for mean and raw second moment of every coordinate.
+- The largest absolute error in mode probability per run, averaged across seeds.
+- Mean sliced Wasserstein distance after scaling coordinates by their reference standard deviations.
+
+The evaluator computes one-sided Student’s $t$ bounds using squared errors for moments and paired log time ratios for speed.
+
+The qualifying candidate with the highest lower bound on speedup over its parent becomes next parent. If none qualifies, the search continues from the same revision.
