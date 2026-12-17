@@ -1,5 +1,10 @@
 # Examples
 
+## Repositories
+
+- **Core sampler** — SMC algorithms, particle history, mutation kernels, delayed acceptance. [jaxpsmc/jaxpsmc](https://github.com/jaxpsmc/jaxpsmc)
+- **Sampling examples** — synthetic benchmarks, numerical experiments, and gravitational-wave inference examples. [jaxpsmc/jaxpsmc-sampling_examples](https://github.com/jaxpsmc/jaxpsmc-sampling_examples)
+
 ## Numerical experiments
 
 1. **Gaussian experiments:** example evaluates ``jaxpsmc`` on multivariate Gaussian-mixture likelihoods with configurable dimensionality, number of components, mixture weights and covariance structure. Under a uniform prior on a bounded domain, posterior is proportional to Gaussian mixture restricted to that domain. Posterior accuracy is assessed through marginal moments, mode-mass recovery, maximum mean discrepancy and sliced Wasserstein distance against reference samples drawn directly from unrestricted mixture.
