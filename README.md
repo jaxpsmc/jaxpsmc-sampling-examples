@@ -2,8 +2,8 @@
 
 ## Repositories
 
-- **Core sampler** — SMC algorithms, particle history, mutation kernels, delayed acceptance. [jaxpsmc/jaxpsmc](https://github.com/jaxpsmc/jaxpsmc)
-- **Sampling examples** — synthetic benchmarks, numerical experiments, and gravitational-wave inference examples. [jaxpsmc/jaxpsmc-sampling_examples](https://github.com/jaxpsmc/jaxpsmc-sampling_examples)
+**Core sampler** — SMC algorithms, particle history, mutation kernels, normalizing flow and delayed acceptance. [jaxpsmc/jaxpsmc](https://github.com/jaxpsmc/jaxpsmc)
+
 
 ## Numerical experiments
 
